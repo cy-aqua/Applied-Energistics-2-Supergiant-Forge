@@ -39,7 +39,12 @@ public class StackSizeRenderer {
         GlStateManager.color(1, 1, 1, 1);
         GlStateManager.disableLighting();
         GlStateManager.disableDepth();
-        GlStateManager.disableBlend();
+        // The glyph texture carries its shape in the alpha channel, so the text has to be blended;
+        // drawing it with blending off renders the quads without any visible glyphs.
+        GlStateManager.enableBlend();
+        GlStateManager.tryBlendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA,
+            GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA, GlStateManager.SourceFactor.ONE,
+            GlStateManager.DestFactor.ZERO);
         var layout = labelLayout(xPos, yPos, fontRenderer.getStringWidth(text), largeFonts);
         final int x = layout.x();
         final int y = layout.y();
