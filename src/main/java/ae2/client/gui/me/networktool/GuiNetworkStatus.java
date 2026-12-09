@@ -77,7 +77,7 @@ public class GuiNetworkStatus extends AEBaseGui<ContainerNetworkStatus> {
         this.addToLeftToolbar(CommonButtons.togglePowerUnit());
         this.exportGrid = new SimpleIconButton(Icon.EXPORT_GRID, GuiText.ExportGrid.text(), container::exportGrid);
         this.addToLeftToolbar(exportGrid);
-        this.flowTracking = new ToggleButton(Icon.FLOW_TRACKING, Icon.FLOW_TRACKING_OFF, ButtonToolTips.FlowTracking.text(), ButtonToolTips.FlowTracking.text(), _ -> container.toggleFlowTrackingMode());
+        this.flowTracking = new ToggleButton(Icon.FLOW_TRACKING, Icon.FLOW_TRACKING_OFF, ButtonToolTips.FlowTracking.text(), ButtonToolTips.FlowTracking.text(), ignoredParameter1 -> container.toggleFlowTrackingMode());
         this.addToLeftToolbar(flowTracking);
     }
 

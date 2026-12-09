@@ -75,7 +75,7 @@ public class NumberField extends ConfirmableTextField {
 
         this.setVisible(true);
         this.setMaxStringLength(MAX_TEXT_LENGTH);
-        this.setResponder(_ -> validate());
+        this.setResponder(ignoredParameter1 -> validate());
         this.setLongValue(0);
         this.setOnConfirm(() -> {
             var value = getLongValue();

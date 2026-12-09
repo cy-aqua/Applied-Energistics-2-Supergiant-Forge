@@ -108,7 +108,7 @@ class CraftConfirmCalculationCancellationTest {
             side.set(FMLCommonHandler.instance(), Proxy.newProxyInstance(
                 IFMLSidedHandler.class.getClassLoader(),
                 new Class<?>[]{IFMLSidedHandler.class},
-                (_, method, _) -> method.getName().equals("getSide")
+                (ignoredParameter1, method, ignoredParameter2) -> method.getName().equals("getSide")
                     ? Side.SERVER : null));
         }
         Bootstrap.register();
@@ -353,7 +353,7 @@ class CraftConfirmCalculationCancellationTest {
         set(fixture.container, "cachedMergeableCpuResult", fixture.container.getResult());
         set(fixture.container, "cachedMergeableCpus", new Reference2BooleanOpenHashMap<>());
         var cpu = (ICraftingCPU) Proxy.newProxyInstance(ICraftingCPU.class.getClassLoader(),
-            new Class<?>[]{ICraftingCPU.class}, (_, method, _) -> switch (method.getName()) {
+            new Class<?>[]{ICraftingCPU.class}, (ignoredParameter3, method, ignoredParameter4) -> switch (method.getName()) {
                 case "getSelectionMode" -> CpuSelectionMode.ANY;
                 case "getAvailableStorage" -> 1024L;
                 case "isBusy", "canMergeJob" -> true;
@@ -1013,7 +1013,7 @@ class CraftConfirmCalculationCancellationTest {
             player.inventory = container.inventory;
             var service = (ICraftingService) Proxy.newProxyInstance(
                 ICraftingService.class.getClassLoader(),
-                new Class<?>[]{ICraftingService.class}, (_, method, arguments) -> {
+                new Class<?>[]{ICraftingService.class}, (ignoredParameter5, method, arguments) -> {
                     if (!method.getName().equals("submitJob")) throw new AssertionError(method.getName());
                     submissions++;
                     forcedSubmission = (boolean) arguments[5];
@@ -1043,20 +1043,20 @@ class CraftConfirmCalculationCancellationTest {
                 });
             original = (IGrid) Proxy.newProxyInstance(
                 IGrid.class.getClassLoader(), new Class<?>[]{IGrid.class},
-                (_, method, _) -> method.getName().equals("getCraftingService") ? service : null);
+                (ignoredParameter6, method, ignoredParameter7) -> method.getName().equals("getCraftingService") ? service : null);
             current[0] = original;
             var node = (IGridNode) Proxy.newProxyInstance(
                 IGridNode.class.getClassLoader(), new Class<?>[]{IGridNode.class},
-                (_, method, _) -> method.getName().equals("grid") ? current[0] : null);
+                (ignoredParameter8, method, ignoredParameter9) -> method.getName().equals("grid") ? current[0] : null);
             var part = Proxy.newProxyInstance(IPart.class.getClassLoader(),
                 new Class<?>[]{IPart.class, IActionHost.class},
-                (_, method, _) -> method.getName().equals("getActionableNode") ? node : null);
+                (ignoredParameter10, method, ignoredParameter11) -> method.getName().equals("getActionableNode") ? node : null);
             var host = AEBaseContainer.class.getDeclaredField("partHost");
             host.setAccessible(true);
             host.set(container, part);
             set(container, "host", Proxy.newProxyInstance(
                 ISubGuiHost.class.getClassLoader(), new Class<?>[]{ISubGuiHost.class},
-                (_, method, _) -> {
+                (ignoredParameter12, method, ignoredParameter13) -> {
                     if (method.getName().equals("returnToMainContainer")) returns++;
                     return null;
                 }));
@@ -1075,7 +1075,7 @@ class CraftConfirmCalculationCancellationTest {
             terminal.target = container.getTarget();
             terminal.node = (IGridNode) Proxy.newProxyInstance(
                 IGridNode.class.getClassLoader(), new Class<?>[]{IGridNode.class},
-                (_, method, _) -> method.getName().equals("grid") ? current[0] : null);
+                (ignoredParameter14, method, ignoredParameter15) -> method.getName().equals("grid") ? current[0] : null);
             player.openContainer = terminal;
             var fills = new ArrayList<ICraftingGridContainer.GridFill>();
             fills.add(new ICraftingGridContainer.GridFill(0,

@@ -50,18 +50,11 @@ def extractRevoUiTiqian = tasks.register('extractRevoUiTiqian', Sync) {
 }
 
 dependencies {
-    // 0.7.3+ recognizes DevLaunch through the SRG-to-MCP mapping property.
-    // Keep the runtime and annotation processor on the same CleanMix version.
-    implementation "com.cleanroommc:cleanmix:${propertyString('cleanmix_version')}"
-    if (propertyBool('enable_lwjglx')) {
-        compileOnly "com.cleanroommc:lwjglx:1.0.0"
-    }
+    implementation "it.unimi.dsi:fastutil:8.5.18"
+    compileOnly "com.google.code.gson:gson:2.10.1"
+    compileOnly files("../.gradle/caches/modules-2/files-2.1/org.jetbrains/annotations/26.0.2/c7ce3cdeda3d18909368dfe5977332dfad326c6d/annotations-26.0.2.jar")
+    compileOnly files('../gtlite-minimal-test/diagnostic-no-LiteCore-java21/mods/!mixinbooter-10.7.jar')
 
-    modRuntimeOnly 'curse.maven:fugue-1005815:8403977'
-    modRuntimeOnly 'curse.maven:scalar-legacy-1235372:6842491'
-    modRuntimeOnly 'org.scala-lang:scala-library:2.12.20'
-    modRuntimeOnly 'org.scala-lang:scala-reflect:2.12.20'
-    
     //cofhcore
     modCompileOnly "curse.maven:CoFHCore-69162:2920433"
     //crt
@@ -72,7 +65,6 @@ dependencies {
     modCompileOnly "curse.maven:industrial-craft-242638:2746892"
     // JEI
     modImplementation 'mezz:jei:4.35.1'
-    //modRuntimeOnly 'curse.maven:jei-238222:8964563'
     // The One Probe
     modImplementation "curse.maven:the-one-probe-245211:2667280"
     //EIO
@@ -87,31 +79,15 @@ dependencies {
     // Inventory Tweaks
     modCompileOnly "curse.maven:inventory-tweaks-223094:2923460"
     // Inventory Bogo-Sorter
-    modImplementation "curse.maven:inventory-bogosorter-632327:8231600"
-    modRuntimeOnly("io.github.andreafrederica:modularui:3.2.0-nfr.2") {transitive = false}
-    modRuntimeOnly "curse.maven:key-binding-patch-928895:5951859"
+
     // mouse tweaks
     modImplementation "curse.maven:mouse-tweaks-unofficial-461660:5876158"
     // Connected Textures Mod
     modCompileOnly "curse.maven:ctm-267602:2915363"
 
-    modRuntimeOnly("curse.maven:spark-361579:3542217")
-    modRuntimeOnly 'curse.maven:thaumcraft-223628:2629023'
-    modRuntimeOnly 'curse.maven:itemzoom-261725:2643616'
 
-    modImplementation("io.github.andreafrederica:neofontrender:0.8.1")
+    modCompileOnly("io.github.andreafrederica:neofontrender:0.8.1")
     modCompileOnly("io.github.andreafrederica:neofontrender-ui-enhancements:0.8.10")
     add(revoUiDistribution.name, "io.github.andreafrederica:neofontrender-ui-enhancements:0.8.10")
     // Revo UI's nested libraries must also be on the development runtime classpath.
-    runtimeOnly("org.jetbrains:annotations:13.0")
-    runtimeOnly("com.google.errorprone:error_prone_annotations:2.36.0")
-    runtimeOnly("com.google.code.gson:gson:2.12.1")
-    runtimeOnly("com.h2database:h2:2.3.232")
-    runtimeOnly("net.sf.jazzy:jazzy:0.5.2-rtext-1.4.1-2")
-    runtimeOnly("org.scilab.forge:jlatexmath:1.0.7")
-    runtimeOnly("org.scilab.forge:jlatexmath-font-cyrillic:1.0.7")
-    runtimeOnly("org.scilab.forge:jlatexmath-font-greek:1.0.7")
-    runtimeOnly("com.github.weisj:jsvg:2.1.0")
-    runtimeOnly("org.jetbrains.kotlin:kotlin-stdlib:2.3.20")
-    runtimeOnly(files(revoUiTiqianJar).builtBy(extractRevoUiTiqian))
 }

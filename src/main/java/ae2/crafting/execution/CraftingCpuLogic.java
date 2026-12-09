@@ -1368,7 +1368,7 @@ public class CraftingCpuLogic {
      * starts with the next notification. Ordinary listener failures do not interrupt inventory changes or other listeners.
      */
     public void addListener(Consumer<AEKey> listener) {
-        this.listeners.computeIfAbsent(Objects.requireNonNull(listener), _ -> {
+        this.listeners.computeIfAbsent(Objects.requireNonNull(listener), ignoredParameter1 -> {
             this.listenerSnapshot = null;
             return new ChangeListenerRegistration(listener);
         });

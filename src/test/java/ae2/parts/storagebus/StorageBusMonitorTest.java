@@ -134,7 +134,7 @@ class StorageBusMonitorTest {
                 targetReads.incrementAndGet();
             }
         };
-        var node = new GridNode(null, bus, (_, _) -> {
+        var node = new GridNode(null, bus, (ignoredParameter1, ignoredParameter2) -> {
         },
             EnumSet.noneOf(GridFlags.class));
         for (int i = 0; i < 20; i++) {

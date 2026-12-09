@@ -411,7 +411,7 @@ public class NetworkCraftingProviders {
         var fuzzyCandidates = new ObjectArrayList<AEKey>();
         synchronized (lock) {
             craftableItemsList.forEachFuzzy(whatToCraft, FuzzyMode.IGNORE_ALL,
-                (key, _) -> fuzzyCandidates.add(key));
+                (key, ignoredParameter1) -> fuzzyCandidates.add(key));
         }
         Object[] candidates = fuzzyCandidates.elements();
         for (int i = 0, size = fuzzyCandidates.size(); i < size; i++) {

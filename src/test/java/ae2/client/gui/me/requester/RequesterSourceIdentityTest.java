@@ -36,7 +36,7 @@ class RequesterSourceIdentityTest {
         var terminal = allocate(HeadlessTerminal.class);
         terminal.windowId = 7;
         var node = (IGridNode) Proxy.newProxyInstance(IGridNode.class.getClassLoader(),
-            new Class<?>[]{IGridNode.class}, (_, method, _) -> switch (method.getName()) {
+            new Class<?>[]{IGridNode.class}, (ignoredParameter1, method, ignoredParameter2) -> switch (method.getName()) {
                 case "isActive" -> source[0] != null;
                 case "grid" -> source[0];
                 default -> null;
@@ -50,7 +50,7 @@ class RequesterSourceIdentityTest {
 
     private static IGrid grid() {
         return (IGrid) Proxy.newProxyInstance(IGrid.class.getClassLoader(), new Class<?>[]{IGrid.class},
-            (_, method, _) -> switch (method.getName()) {
+            (ignoredParameter3, method, ignoredParameter4) -> switch (method.getName()) {
                 case "getActiveMachines" -> Set.of();
                 case "getActiveMachineSetRevision" -> -1L;
                 default -> null;
@@ -59,7 +59,7 @@ class RequesterSourceIdentityTest {
 
     private static IGrid grid(int[] enumerations) {
         return (IGrid) Proxy.newProxyInstance(IGrid.class.getClassLoader(), new Class<?>[]{IGrid.class},
-            (_, method, _) -> switch (method.getName()) {
+            (ignoredParameter5, method, ignoredParameter6) -> switch (method.getName()) {
                 case "getActiveMachines" -> {
                     enumerations[0]++;
                     yield Set.of();

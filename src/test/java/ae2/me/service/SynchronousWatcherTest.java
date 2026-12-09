@@ -174,7 +174,7 @@ class SynchronousWatcherTest {
     }
 
     private static final class Host implements IStorageWatcherNode, ICraftingWatcherNode {
-        private final GridNode node = new GridNode(null, this, (_, _) -> {
+        private final GridNode node = new GridNode(null, this, (ignoredParameter1, ignoredParameter2) -> {
         },
             EnumSet.noneOf(GridFlags.class));
         private IStackWatcher watcher;

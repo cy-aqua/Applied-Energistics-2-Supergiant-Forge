@@ -29,8 +29,8 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ReferenceSet;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.LogManager;
 
 import java.util.ArrayDeque;
 import java.util.Queue;
@@ -46,7 +46,7 @@ import java.util.Queue;
  * Second, the BFS visitation order is traversed backwards to propagate the channel count upwards.
  */
 public class PathingCalculation {
-    private static final Logger LOG = LoggerFactory.getLogger(PathingCalculation.class);
+    private static final Logger LOG = LogManager.getLogger(PathingCalculation.class);
     private final IGrid grid;
     /**
      * Path items that are part of a multiblock that was already granted a channel.

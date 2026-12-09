@@ -46,7 +46,7 @@ class EmptyItemTagTest {
         if (previousSide == null) {
             field.set(FMLCommonHandler.instance(), Proxy.newProxyInstance(
                 IFMLSidedHandler.class.getClassLoader(), new Class<?>[]{IFMLSidedHandler.class},
-                (_, method, _) -> {
+                (ignoredParameter1, method, ignoredParameter2) -> {
                     if (method.getName().equals("getSide")) return Side.SERVER;
                     throw new AssertionError(method);
                 }));

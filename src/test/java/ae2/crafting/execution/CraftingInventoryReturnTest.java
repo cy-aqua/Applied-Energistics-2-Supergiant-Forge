@@ -59,7 +59,7 @@ class CraftingInventoryReturnTest {
         previousSide = field.get(FMLCommonHandler.instance());
         if (previousSide == null) field.set(FMLCommonHandler.instance(), Proxy.newProxyInstance(
             IFMLSidedHandler.class.getClassLoader(), new Class<?>[]{IFMLSidedHandler.class},
-            (_, method, _) -> method.getName().equals("getSide") ? Side.SERVER : null));
+            (ignoredParameter1, method, ignoredParameter2) -> method.getName().equals("getSide") ? Side.SERVER : null));
         Bootstrap.register();
         AEConfig.init();
         carrot = AEItemKey.of(Items.CARROT);
@@ -154,7 +154,7 @@ class CraftingInventoryReturnTest {
     void exceptionAfterPartialAcceptanceStopsReplayAndPersistsTheOriginalIntent() {
         var fixture = new Fixture();
         fixture.put(carrot, 5);
-        fixture.handler = (key, _) -> {
+        fixture.handler = (key, ignoredParameter3) -> {
             fixture.accept(key, 2);
             throw new IllegalStateException("accepted an unknown prefix");
         };
@@ -189,7 +189,7 @@ class CraftingInventoryReturnTest {
         for (long invalid : new long[]{-1, 6, Long.MAX_VALUE}) {
             var fixture = new Fixture();
             fixture.put(carrot, 5);
-            fixture.handler = (_, _) -> invalid;
+            fixture.handler = (ignoredParameter4, ignoredParameter5) -> invalid;
             assertDoesNotThrow(fixture.logic::storeItems);
             assertEquals(5, fixture.logic.getInventory().list.get(carrot));
             assertTrue(fixture.logic.hasUnconfirmedInventoryReturn());
@@ -202,7 +202,7 @@ class CraftingInventoryReturnTest {
     void fatalExternalFailurePropagatesWithTheIntentOwnedAndTheGuardReleased() {
         var fixture = new Fixture();
         fixture.put(carrot, 5);
-        fixture.handler = (_, _) -> {
+        fixture.handler = (ignoredParameter6, ignoredParameter7) -> {
             throw new OutOfMemoryError("fatal return fixture");
         };
         assertThrows(OutOfMemoryError.class, fixture.logic::storeItems);
@@ -237,7 +237,7 @@ class CraftingInventoryReturnTest {
     void fatalPostReceiptNotificationDoesNotReclassifyOrReplayTheConfirmedTransfer() {
         var fixture = new Fixture();
         fixture.put(carrot, 5);
-        Consumer<AEKey> listener = _ -> {
+        Consumer<AEKey> listener = ignoredParameter8 -> {
             throw new OutOfMemoryError("post-receipt fixture");
         };
         fixture.logic.addListener(listener);
@@ -307,7 +307,7 @@ class CraftingInventoryReturnTest {
         var fixture = new Fixture();
         fixture.put(carrot, 5);
         fixture.put(apple, 7);
-        fixture.handler = (_, _) -> {
+        fixture.handler = (ignoredParameter9, ignoredParameter10) -> {
             throw new IllegalStateException("unknown receipt");
         };
         fixture.logic.storeItems();
@@ -330,7 +330,7 @@ class CraftingInventoryReturnTest {
     void aHostWithoutAWorldCannotDiscardAnUnconfirmedInventory() throws Exception {
         var fixture = new Fixture();
         fixture.put(carrot, 5);
-        fixture.handler = (_, _) -> {
+        fixture.handler = (ignoredParameter11, ignoredParameter12) -> {
             throw new IllegalStateException("unknown receipt");
         };
         fixture.logic.storeItems();
@@ -360,7 +360,7 @@ class CraftingInventoryReturnTest {
 
         Fixture() {
             var inventory = (MEStorageMonitor) Proxy.newProxyInstance(MEStorageMonitor.class.getClassLoader(),
-                new Class<?>[]{MEStorageMonitor.class}, (_, method, args) -> {
+                new Class<?>[]{MEStorageMonitor.class}, (ignoredParameter13, method, args) -> {
                     if (method.getName().equals("insert")) {
                         calls++;
                         return handler.insert((AEKey) args[0], (long) args[1]);
@@ -368,14 +368,14 @@ class CraftingInventoryReturnTest {
                     return null;
                 });
             storage = (IStorageService) Proxy.newProxyInstance(IStorageService.class.getClassLoader(),
-                new Class<?>[]{IStorageService.class}, (_, method, _) -> method.getName().equals("getInventory")
+                new Class<?>[]{IStorageService.class}, (ignoredParameter14, method, ignoredParameter15) -> method.getName().equals("getInventory")
                     ? inventory : null);
             cluster = new TestCluster(newGrid());
             logic = cluster.craftingLogic;
             var empty = new KeyCounter();
             var patterns = new Object2LongOpenHashMap<IPatternDetails>();
             plan = (ICraftingPlan) Proxy.newProxyInstance(ICraftingPlan.class.getClassLoader(),
-                new Class<?>[]{ICraftingPlan.class}, (_, method, _) -> switch (method.getName()) {
+                new Class<?>[]{ICraftingPlan.class}, (ignoredParameter16, method, ignoredParameter17) -> switch (method.getName()) {
                     case "finalOutput" -> new GenericStack(carrot, 1);
                     case "bytes" -> 1L;
                     case "usedItems", "missingItems", "emittedItems" -> empty;
@@ -388,7 +388,7 @@ class CraftingInventoryReturnTest {
 
         IGrid newGrid() {
             return (IGrid) Proxy.newProxyInstance(IGrid.class.getClassLoader(), new Class<?>[]{IGrid.class},
-                (_, method, _) -> method.getName().equals("getStorageService") ? storage : null);
+                (ignoredParameter18, method, ignoredParameter19) -> method.getName().equals("getStorageService") ? storage : null);
         }
 
         long accept(AEKey key, long amount) {

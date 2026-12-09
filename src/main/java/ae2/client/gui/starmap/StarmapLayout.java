@@ -1263,7 +1263,7 @@ final class StarmapLayout {
         }
 
         void add(StarmapChart.Node node) {
-            cells.computeIfAbsent(pair(cell(node.x), cell(node.y)), _ -> new ObjectArrayList<>()).add(node);
+            cells.computeIfAbsent(pair(cell(node.x), cell(node.y)), ignoredParameter1 -> new ObjectArrayList<>()).add(node);
         }
 
         void remove(StarmapChart.Node node) {

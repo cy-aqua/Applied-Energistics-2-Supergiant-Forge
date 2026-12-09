@@ -13,12 +13,17 @@ import java.util.List;
 
 public record TemporaryPseudoCraftingProvider(IPatternDetails pattern) implements ICraftingProvider {
     public TemporaryPseudoCraftingProvider(List<GenericStack> inputs, List<GenericStack> outputs) {
+        this(encodeProcessing(inputs, outputs));
+    }
+
+    /** Java 21 has no flexible constructor bodies, so encoding happens in a helper. */
+    private static IPatternDetails encodeProcessing(List<GenericStack> inputs, List<GenericStack> outputs) {
         var patternStack = PatternDetailsHelper.encodeProcessingPattern(inputs, outputs);
         var definition = AEItemKey.of(patternStack);
         if (definition == null) {
             throw new IllegalArgumentException("Failed to create temporary pseudo pattern definition.");
         }
-        this(PseudoPatternDetails.wrap(new AEProcessingPattern(definition)));
+        return PseudoPatternDetails.wrap(new AEProcessingPattern(definition));
     }
 
     public TemporaryPseudoCraftingProvider(IPatternDetails pattern) {

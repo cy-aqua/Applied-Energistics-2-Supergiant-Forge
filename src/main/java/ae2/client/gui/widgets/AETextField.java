@@ -101,6 +101,11 @@ public class AETextField extends GuiTextField implements IResizableWidget, ITool
         this.keyFilter = keyFilter;
     }
 
+    /** Horizontal scroll offset of the visible line (used by drag-to-select). */
+    public int getLineScrollOffset() {
+        return this.lineScrollOffset;
+    }
+
     public int getX() {
         return this.x;
     }

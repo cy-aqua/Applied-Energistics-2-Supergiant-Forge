@@ -40,7 +40,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 public final class TilePatternStarmapDispatcher extends AENetworkedTile implements ITerminalHost, KeyTypeSelectionHost {
-    private final KeyTypeSelection keyTypes = new KeyTypeSelection(this::saveChanges, _ -> true);
+    private final KeyTypeSelection keyTypes = new KeyTypeSelection(this::saveChanges, ignoredParameter1 -> true);
     private final ObjectLinkedOpenHashSet<AEItemKey> drafts = new ObjectLinkedOpenHashSet<>();
     private final Set<AEItemKey> readOnlyDrafts = ObjectSets.unmodifiable(drafts);
     private final IConfigManager settings = IConfigManager.builder(this::saveChanges)

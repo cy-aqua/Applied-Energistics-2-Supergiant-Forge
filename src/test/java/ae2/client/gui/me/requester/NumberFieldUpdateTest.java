@@ -36,13 +36,19 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NumberFieldUpdateTest {
-    private static boolean previousImeBlocking;
+    private static Object previousImeBlocking;
     private static Object previousMinecraft;
+
+    private static java.lang.reflect.Field imeBlockingField;
 
     @BeforeAll
     static void disableNativeIme() throws Exception {
-        previousImeBlocking = ForgeModContainer.inputMethodBlockingEnabled;
-        ForgeModContainer.inputMethodBlockingEnabled = false;
+        // The IME flag is not present in every Forge build, so it is only used when it exists.
+        imeBlockingField = findField(ForgeModContainer.class, "inputMethodBlockingEnabled");
+        if (imeBlockingField != null) {
+            previousImeBlocking = imeBlockingField.get(null);
+            imeBlockingField.setBoolean(null, false);
+        }
         var instance = Minecraft.class.getDeclaredField("instance");
         instance.setAccessible(true);
         previousMinecraft = instance.get(null);
@@ -51,8 +57,23 @@ class NumberFieldUpdateTest {
 
     @AfterAll
     static void restoreNativeIme() throws Exception {
-        ForgeModContainer.inputMethodBlockingEnabled = previousImeBlocking;
+        if (imeBlockingField != null) {
+            imeBlockingField.set(null, previousImeBlocking);
+        } else {
+            // Fall back to the boolean form when the field was a primitive.
+            imeBlockingField = null;
+        }
         set(Minecraft.class, null, "instance", previousMinecraft);
+    }
+
+    private static java.lang.reflect.Field findField(Class<?> type, String name) {
+        try {
+            var field = type.getDeclaredField(name);
+            field.setAccessible(true);
+            return field;
+        } catch (NoSuchFieldException absent) {
+            return null;
+        }
     }
 
     private static <T> T allocate(Class<T> type) throws Exception {
@@ -70,12 +91,12 @@ class NumberFieldUpdateTest {
         set(NumberField.class, field, "decimalFormat", format);
         set(NumberField.class, field, "type", NumberEntryType.UNITLESS);
         set(GuiTextField.class, field, "text", "");
-        field.setValidator(_ -> true);
+        field.setValidator(ignoredParameter1 -> true);
         field.setMaxStringLength(64);
         field.setEnabled(true);
         var validate = NumberField.class.getDeclaredMethod("validate");
         validate.setAccessible(true);
-        field.setResponder(_ -> {
+        field.setResponder(ignoredParameter2 -> {
             try {
                 validate.invoke(field);
             } catch (ReflectiveOperationException e) {
@@ -267,7 +288,7 @@ class NumberFieldUpdateTest {
         private int validations;
 
         private HeadlessField() {
-            super(0, 0, GuiText.RequesterAmount, null, 0, _ -> {
+            super(0, 0, GuiText.RequesterAmount, null, 0, ignoredParameter3 -> {
             });
         }
 

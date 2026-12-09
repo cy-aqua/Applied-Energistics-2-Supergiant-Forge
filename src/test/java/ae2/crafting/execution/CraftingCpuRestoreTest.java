@@ -58,7 +58,7 @@ class CraftingCpuRestoreTest {
         previousSide = field.get(FMLCommonHandler.instance());
         if (previousSide == null) field.set(FMLCommonHandler.instance(), Proxy.newProxyInstance(
             IFMLSidedHandler.class.getClassLoader(), new Class<?>[]{IFMLSidedHandler.class},
-            (_, method, _) -> method.getName().equals("getSide") ? Side.SERVER : null));
+            (ignoredParameter1, method, ignoredParameter2) -> method.getName().equals("getSide") ? Side.SERVER : null));
         Bootstrap.register();
         AEConfig.init();
         carrot = AEItemKey.of(Items.CARROT);
@@ -401,7 +401,7 @@ class CraftingCpuRestoreTest {
 
         Fixture() {
             var inventory = (MEStorageMonitor) Proxy.newProxyInstance(MEStorageMonitor.class.getClassLoader(),
-                new Class<?>[]{MEStorageMonitor.class}, (_, method, args) -> {
+                new Class<?>[]{MEStorageMonitor.class}, (ignoredParameter3, method, args) -> {
                     if (method.getName().equals("insert")) {
                         inserts++;
                         if (failReturn) throw new IllegalStateException("unknown return fixture");
@@ -410,7 +410,7 @@ class CraftingCpuRestoreTest {
                     return null;
                 });
             storage = (IStorageService) Proxy.newProxyInstance(IStorageService.class.getClassLoader(),
-                new Class<?>[]{IStorageService.class}, (_, method, _) -> method.getName().equals("getInventory")
+                new Class<?>[]{IStorageService.class}, (ignoredParameter4, method, ignoredParameter5) -> method.getName().equals("getInventory")
                     ? inventory : null);
             var grid = newGrid();
             service = new Service(grid, storage);
@@ -419,7 +419,7 @@ class CraftingCpuRestoreTest {
             var empty = new KeyCounter();
             var patterns = new Object2LongOpenHashMap<IPatternDetails>();
             plan = (ICraftingPlan) Proxy.newProxyInstance(ICraftingPlan.class.getClassLoader(),
-                new Class<?>[]{ICraftingPlan.class}, (_, method, _) -> switch (method.getName()) {
+                new Class<?>[]{ICraftingPlan.class}, (ignoredParameter6, method, ignoredParameter7) -> switch (method.getName()) {
                     case "finalOutput" -> new GenericStack(carrot, 1);
                     case "bytes" -> 1L;
                     case "usedItems", "missingItems", "emittedItems" -> empty;
@@ -432,7 +432,7 @@ class CraftingCpuRestoreTest {
 
         IGrid newGrid() {
             return (IGrid) Proxy.newProxyInstance(IGrid.class.getClassLoader(), new Class<?>[]{IGrid.class},
-                (_, method, _) -> switch (method.getName()) {
+                (ignoredParameter8, method, ignoredParameter9) -> switch (method.getName()) {
                     case "getStorageService" -> storage;
                     case "getCraftingService" -> {
                         if (onServiceLookup != null) {

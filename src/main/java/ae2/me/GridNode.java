@@ -52,8 +52,8 @@ import net.minecraft.util.EnumFacing;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import org.jetbrains.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.LogManager;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -67,7 +67,7 @@ import java.util.Set;
 import java.util.UUID;
 
 public class GridNode implements IGridNode, IPathItem, IDebugExportable {
-    private static final Logger LOG = LoggerFactory.getLogger(GridNode.class);
+    private static final Logger LOG = LogManager.getLogger(GridNode.class);
     protected final IGridNodeListener<?> listener;
     protected final Reference2ObjectLinkedOpenHashMap<GridNode, GridConnection> connections =
         new Reference2ObjectLinkedOpenHashMap<>(2);

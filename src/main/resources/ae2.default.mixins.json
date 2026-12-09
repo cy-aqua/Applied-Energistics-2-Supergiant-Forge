@@ -2,8 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "ae2.mixins",
-  "compatibilityLevel": "JAVA_25",
-  "target": "@env(DEFAULT)",
+  "compatibilityLevel": "JAVA_21",
   "refmap": "ae2.refmap.json",
   "mixins": [
     "ContainerStackInteractionMixin",

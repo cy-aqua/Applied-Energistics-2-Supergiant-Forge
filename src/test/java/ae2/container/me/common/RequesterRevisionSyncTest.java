@@ -58,7 +58,7 @@ class RequesterRevisionSyncTest {
         if (previousSide == null) {
             side.set(FMLCommonHandler.instance(), Proxy.newProxyInstance(
                 IFMLSidedHandler.class.getClassLoader(), new Class<?>[]{IFMLSidedHandler.class},
-                (_, method, _) -> method.getName().equals("getSide") ? Side.SERVER : null));
+                (ignoredParameter1, method, ignoredParameter2) -> method.getName().equals("getSide") ? Side.SERVER : null));
         }
         Bootstrap.register();
         AEConfig.init();
@@ -82,9 +82,9 @@ class RequesterRevisionSyncTest {
     private static Directory directory(long initialRevision) throws Exception {
         var first = view(1, 12);
         var second = view(1, 13);
-        first.synchronize(false, _ -> {
+        first.synchronize(false, ignoredParameter3 -> {
         });
-        second.synchronize(false, _ -> {
+        second.synchronize(false, ignoredParameter4 -> {
         });
         var active = new LinkedHashSet<TileRequester>();
         active.add(first.getRequester());
@@ -93,7 +93,7 @@ class RequesterRevisionSyncTest {
         int[] enumerations = {0};
         Runnable[] onEnumeration = {null};
         var grid = (IGrid) Proxy.newProxyInstance(IGrid.class.getClassLoader(), new Class<?>[]{IGrid.class},
-            (_, method, _) -> switch (method.getName()) {
+            (ignoredParameter5, method, ignoredParameter6) -> switch (method.getName()) {
                 case "getActiveMachineSetRevision" -> revision[0];
                 case "getActiveMachines" -> {
                     enumerations[0]++;
@@ -108,7 +108,7 @@ class RequesterRevisionSyncTest {
                 default -> null;
             });
         var node = (IGridNode) Proxy.newProxyInstance(IGridNode.class.getClassLoader(), new Class<?>[]{IGridNode.class},
-            (_, method, _) -> switch (method.getName()) {
+            (ignoredParameter7, method, ignoredParameter8) -> switch (method.getName()) {
                 case "isActive" -> true;
                 case "grid" -> grid;
                 default -> null;
@@ -167,7 +167,7 @@ class RequesterRevisionSyncTest {
         directory.sent.clear();
 
         requester.requests = new RequestList(null, 1);
-        assertThrows(IllegalStateException.class, () -> directory.refresh(_ -> {
+        assertThrows(IllegalStateException.class, () -> directory.refresh(ignoredParameter9 -> {
             throw new IllegalStateException("list removal send failed");
         }));
         assertSame(directory.byId.get(directory.first.getId()), directory.first);
@@ -190,7 +190,7 @@ class RequesterRevisionSyncTest {
         var added = view(1).getRequester();
         directory.active.add(added);
         directory.revision[0]++;
-        assertThrows(IllegalStateException.class, () -> directory.refresh(_ -> {
+        assertThrows(IllegalStateException.class, () -> directory.refresh(ignoredParameter10 -> {
             throw new IllegalStateException("removal failed");
         }));
         assertSame(directory.byId.get(directory.first.getId()), directory.first);
@@ -242,7 +242,7 @@ class RequesterRevisionSyncTest {
         var request = changed.getServer().get(0);
         var sent = new ArrayList<RequesterSyncPacket>();
         changed.synchronize(false, sent::add);
-        stable.synchronize(false, _ -> {
+        stable.synchronize(false, ignoredParameter11 -> {
         });
         var requester = (TestRequester) changed.getRequester();
         requester.name = new TextComponentString("renamed");
@@ -250,7 +250,7 @@ class RequesterRevisionSyncTest {
         assertTrue(changed.refreshMetadata());
         assertTrue(stable.refreshMetadata());
         changed.synchronize(false, sent::add);
-        stable.synchronize(false, _ -> fail("unchanged requester must retain its baseline"));
+        stable.synchronize(false, ignoredParameter12 -> fail("unchanged requester must retain its baseline"));
         assertEquals(2, sent.size());
         assertTrue(sent.getLast().isFullUpdate());
         assertEquals(12, sent.getLast().getRequesterId());
@@ -258,18 +258,18 @@ class RequesterRevisionSyncTest {
         assertEquals(42, sent.getLast().getSortValue());
         assertSame(request, changed.getServer().get(0));
         assertTrue(changed.refreshMetadata());
-        changed.synchronize(false, _ -> fail("metadata has already been sent"));
+        changed.synchronize(false, ignoredParameter13 -> fail("metadata has already been sent"));
     }
 
     @Test
     void failedOrReentrantMetadataUpdateRetainsFullRetry() throws Exception {
         var view = view(1);
-        view.synchronize(false, _ -> {
+        view.synchronize(false, ignoredParameter14 -> {
         });
         var requester = (TestRequester) view.getRequester();
         requester.name = new TextComponentString("first rename");
         view.refreshMetadata();
-        assertThrows(IllegalStateException.class, () -> view.synchronize(false, _ -> {
+        assertThrows(IllegalStateException.class, () -> view.synchronize(false, ignoredParameter15 -> {
             throw new IllegalStateException("failed metadata send");
         }));
         view.synchronize(false, packet -> {
@@ -284,7 +284,7 @@ class RequesterRevisionSyncTest {
         assertTrue(sent.getFirst().isFullUpdate());
         assertEquals("second rename", sent.getFirst().getRequesterName().getUnformattedText());
         assertEquals(43, sent.getFirst().getSortValue());
-        view.synchronize(false, _ -> fail("latest metadata must settle"));
+        view.synchronize(false, ignoredParameter16 -> fail("latest metadata must settle"));
     }
 
     @Test
@@ -334,7 +334,7 @@ class RequesterRevisionSyncTest {
     void failedRemovalRetainsDirectoryEntryForRetryAndOldInteractionRemainsRejected() throws Exception {
         var directory = directory();
         directory.active.remove(directory.first.getRequester());
-        assertThrows(IllegalStateException.class, () -> directory.refresh(_ -> {
+        assertThrows(IllegalStateException.class, () -> directory.refresh(ignoredParameter17 -> {
             throw new IllegalStateException("remove send failed");
         }));
         assertSame(directory.byId.get(directory.first.getId()), directory.first);
@@ -353,7 +353,7 @@ class RequesterRevisionSyncTest {
         var directory = directory();
         var added = view(1).getRequester();
         directory.active.add(added);
-        assertThrows(IllegalStateException.class, () -> directory.refresh(_ -> {
+        assertThrows(IllegalStateException.class, () -> directory.refresh(ignoredParameter18 -> {
             throw new IllegalStateException("full send failed");
         }));
         var retained = directory.byRequester.get(added);
@@ -457,7 +457,7 @@ class RequesterRevisionSyncTest {
         var view = view(1);
         var request = view.getServer().get(0);
         request.updateConfiguredStack(new GenericStack(new CountingKey(), 1));
-        assertThrows(IllegalStateException.class, () -> view.synchronize(false, _ -> {
+        assertThrows(IllegalStateException.class, () -> view.synchronize(false, ignoredParameter19 -> {
             throw new IllegalStateException("send failed");
         }));
         var sent = new ArrayList<RequesterSyncPacket>();
@@ -465,13 +465,13 @@ class RequesterRevisionSyncTest {
         assertTrue(sent.getFirst().isFullUpdate());
 
         request.setForceStart(true);
-        assertThrows(IllegalStateException.class, () -> view.synchronize(false, _ -> {
+        assertThrows(IllegalStateException.class, () -> view.synchronize(false, ignoredParameter20 -> {
             throw new IllegalStateException("send failed");
         }));
         view.synchronize(false, sent::add);
         assertFalse(sent.getLast().isFullUpdate());
         assertTrue(sent.getLast().getRows().get(0).getBoolean("force"));
-        view.synchronize(false, _ -> fail("successful revision must not be sent twice"));
+        view.synchronize(false, ignoredParameter21 -> fail("successful revision must not be sent twice"));
     }
 
     @Test
@@ -484,7 +484,7 @@ class RequesterRevisionSyncTest {
             request.updateAmount(9);
             request.setEnabled(false);
             request.setClientStatus(RequestStatus.CPU);
-            view.synchronize(false, _ -> fail("nested synchronization must defer"));
+            view.synchronize(false, ignoredParameter22 -> fail("nested synchronization must defer"));
         };
         var sent = new ArrayList<RequesterSyncPacket>();
         view.synchronize(false, sent::add);
@@ -507,7 +507,7 @@ class RequesterRevisionSyncTest {
         var view = view(1);
         var request = view.getServer().get(0);
         request.updateConfiguredStack(new GenericStack(new CountingKey(), 1));
-        view.synchronize(false, _ -> {
+        view.synchronize(false, ignoredParameter23 -> {
         });
         var tag = new NBTTagCompound() {
             @Override
@@ -528,19 +528,19 @@ class RequesterRevisionSyncTest {
         var view = view(1);
         var request = view.getServer().get(0);
         request.updateConfiguredStack(new GenericStack(new CountingKey(), 1));
-        view.synchronize(false, _ -> {
+        view.synchronize(false, ignoredParameter24 -> {
         });
         request.setClientStatus(RequestStatus.CPU);
         view.synchronize(false, packet -> {
             assertFalse(packet.isFullUpdate());
             request.updateAmount(7);
-            view.synchronize(true, _ -> fail("nested full must defer"));
+            view.synchronize(true, ignoredParameter25 -> fail("nested full must defer"));
         });
         var sent = new ArrayList<RequesterSyncPacket>();
         view.synchronize(false, sent::add);
         assertTrue(sent.getFirst().isFullUpdate());
         assertEquals(7, sent.getFirst().getRows().get(0).getLong("amount"));
-        view.synchronize(false, _ -> fail("acknowledged full must settle"));
+        view.synchronize(false, ignoredParameter26 -> fail("acknowledged full must settle"));
     }
 
     private record Directory(ContainerRequesterTerm terminal, IGrid grid, LinkedHashSet<TileRequester> active,

@@ -12,11 +12,11 @@ import net.minecraftforge.common.capabilities.Capability;
 import net.minecraftforge.fluids.capability.CapabilityFluidHandler;
 import net.minecraftforge.items.CapabilityItemHandler;
 import org.jetbrains.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.LogManager;
 
 public class StorageExportStrategy<T, S> implements StackExportStrategy {
-    private static final Logger LOG = LoggerFactory.getLogger(StorageExportStrategy.class);
+    private static final Logger LOG = LogManager.getLogger(StorageExportStrategy.class);
     private final Capability<T> capability;
     private final HandlerStrategy<T, S> handlerStrategy;
     private final WorldServer level;

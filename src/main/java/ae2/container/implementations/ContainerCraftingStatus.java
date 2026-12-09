@@ -583,7 +583,11 @@ public class ContainerCraftingStatus extends ContainerCraftingCPU implements ISu
     public record CraftingCpuList(List<CraftingCpuListEntry> cpus) implements PacketWritable {
         @SuppressWarnings("unused")
         public CraftingCpuList(ByteBuf data) {
-            PacketBuffer buffer = new PacketBuffer(data);
+            this(readEntries(new PacketBuffer(data)));
+        }
+
+        /** Java 21 has no flexible constructor bodies: read first, then delegate. */
+        private static List<CraftingCpuListEntry> readEntries(PacketBuffer buffer) {
             int count = buffer.readInt();
             if (count < 0 || count > MAX_CPU_LIST_ENTRIES
                 || count > buffer.readableBytes() / MIN_CPU_LIST_ENTRY_BYTES) {
@@ -593,7 +597,7 @@ public class ContainerCraftingStatus extends ContainerCraftingCPU implements ISu
             for (int i = 0; i < count; i++) {
                 readCpus.add(CraftingCpuListEntry.readFromPacket(buffer));
             }
-            this(Collections.unmodifiableList(readCpus));
+            return Collections.unmodifiableList(readCpus);
         }
 
         @Override

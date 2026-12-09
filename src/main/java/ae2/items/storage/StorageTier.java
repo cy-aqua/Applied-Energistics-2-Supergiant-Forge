@@ -33,7 +33,7 @@ public record StorageTier(int index, String namePrefix, int bytes, double idleDr
     @Override
     public boolean equals(Object o) {
         if (!(o instanceof StorageTier(
-            int index1, String namePrefix1, int bytes1, double idleDrain1, _
+            int index1, String namePrefix1, int bytes1, double idleDrain1, var ignoredParameter1
         ))) return false;
         return index == index1 && bytes == bytes1 && Double.compare(idleDrain, idleDrain1) == 0 && Objects.equal(namePrefix, namePrefix1);
     }

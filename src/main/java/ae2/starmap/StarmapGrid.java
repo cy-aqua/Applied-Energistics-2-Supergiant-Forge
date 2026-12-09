@@ -308,7 +308,7 @@ public final class StarmapGrid implements IGridService, IGridServiceProvider {
         if (changes == null || version == Long.MIN_VALUE) {
             pendingOutputs.addAll(outputs.keySet());
             if (buildingOutput != null) pendingOutputs.add(buildingOutput);
-            pendingOutputs.addAll(service.getCraftables(_ -> true));
+            pendingOutputs.addAll(service.getCraftables(ignoredParameter1 -> true));
         } else {
             pendingOutputs.addAll(changes);
         }

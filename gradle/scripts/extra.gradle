@@ -2,18 +2,11 @@
 // This file is automatically applied after build.gradle + dependencies.gradle.
 
 def minecraftVersion = '1.12.2'
-def cleanroomVersion = '0.6.13-alpha'
+
 
 // The runtime-test workflow intentionally keeps its original staging and
 // installation flow. These tasks provide the same contract for ModDevGradle.
 apply plugin: 'com.diffplug.spotless'
-
-def cleanroomInstaller = configurations.maybeCreate('cleanroomInstaller')
-cleanroomInstaller.canBeConsumed = false
-cleanroomInstaller.canBeResolved = true
-dependencies.add(cleanroomInstaller.name, "com.cleanroommc:cleanroom:${cleanroomVersion}:installer") {
-    transitive = false
-}
 
 def productionJarTask = tasks.named(propertyBool('enable_shadow') ? 'reobfShadowJar' : 'reobfJar')
 def runtimeTestProductionMods = configurations.maybeCreate('runtimeTestProductionMods')
@@ -86,43 +79,6 @@ tasks.register('stageRuntimeTestClientMods', Sync) {
     into(runtimeTestClientModsDir)
     include '*.jar'
     duplicatesStrategy = DuplicatesStrategy.FAIL
-}
-
-tasks.register('installRuntimeTestClient', JavaExec) {
-    dependsOn cleanroomInstaller
-    dependsOn 'stageRuntimeTestClientMods'
-    classpath = cleanroomInstaller
-    mainClass = 'net.minecraftforge.installer.SimpleInstaller'
-    def installDir = runtimeTestMinecraftDir.get().asFile
-    def profile = new File(
-        installDir,
-        "versions/${minecraftVersion}-Cleanroom-${cleanroomVersion}/" +
-        "${minecraftVersion}-Cleanroom-${cleanroomVersion}.json"
-    )
-    def cleanroomJar = new File(
-        installDir,
-        "libraries/com/cleanroommc/cleanroom/${cleanroomVersion}/" +
-        "cleanroom-${cleanroomVersion}.jar"
-    )
-    def marker = layout.buildDirectory.file('runtime-test/cleanroom-client-installed.marker').get().asFile
-    onlyIf {
-        !marker.exists()
-            || marker.text.trim() != "${minecraftVersion}-Cleanroom-${cleanroomVersion}"
-            || !profile.isFile()
-            || !cleanroomJar.isFile()
-    }
-    doFirst {
-        installDir.mkdirs()
-        def launcherProfiles = new File(installDir, 'launcher_profiles.json')
-        if (!launcherProfiles.exists()) {
-            launcherProfiles.text = '{"profiles":{},"selectedProfile":""}'
-        }
-        args '--install-client', installDir.absolutePath
-    }
-    doLast {
-        marker.parentFile.mkdirs()
-        marker.text = "${minecraftVersion}-Cleanroom-${cleanroomVersion}\n"
-    }
 }
 
 tasks.register('printRuntimeTestPaths') {

@@ -76,18 +76,70 @@ java {
 }
 
 repositories {
-    // Dynamic LegacyDev versions must only be queried from their upstream repository.
-    // ModDev also adds NeoForged Releases, whose availability should not block this Forge dependency.
+    maven { url = uri('local-maven'); metadataSources { mavenPom(); artifact() } }
+    mavenCentral()
+    maven { url = 'https://maven.neoforged.net/releases' }
+    maven { url = 'https://maven.minecraftforge.net/' }
+    // Optional offline mirror of unchanged official artifacts, populated only on this machine.
+    // Normal checkouts resolve the same coordinates from the repositories above.
+    if (file('local-maven').isDirectory()) {
     exclusiveContent {
         forRepository {
             maven {
-                name = 'ForgeLegacyDev'
-                url = 'https://maven.minecraftforge.net/'
+                name = 'Stage2OfficialArtifacts'
+                metadataSources { gradleMetadata(); mavenPom(); artifact() }
+                url = uri('local-maven')
             }
         }
         filter {
-            includeModule('net.minecraftforge', 'legacydev')
+            includeModule('de.oceanlabs.mcp', 'mcp_config')
+            includeModule('net.neoforged', 'minecraft-dependencies')
+            includeModule('net.minecraftforge', 'forge')
+            includeVersion('it.unimi.dsi', 'fastutil', '8.5.18')
+            includeVersion('net.minecraftforge', 'mergetool', '0.2.3.2')
+            includeVersion('org.lwjgl.lwjgl', 'lwjgl', '2.9.2-nightly-20140822')
+            includeVersion('com.typesafe', 'config', '1.2.1')
+            includeVersion('net.sf.trove4j', 'trove4j', '3.0.3')
+            includeVersion('org.codehaus.plexus', 'plexus-utils', '3.1.0')
+            includeVersion('net.minecraft', 'launchwrapper', '1.12')
+            includeVersion('com.typesafe.akka', 'akka-actor_2.11', '2.3.3')
+            includeVersion('ca.weblite', 'java-objc-bridge', '1.0.0')
+            includeVersion('org.apache.maven', 'maven-artifact', '3.5.3')
+            includeVersion('org.jline', 'jline', '3.5.1')
+            includeVersion('org.scala-lang.modules', 'scala-swing_2.11', '1.0.1')
+            includeVersion('org.apache.logging.log4j', 'log4j-core', '2.15.0')
+            includeVersion('org.scala-lang.modules', 'scala-parser-combinators_2.11', '1.0.1')
+            includeVersion('org.scala-lang', 'scala-compiler', '2.11.1')
+            includeVersion('org.lwjgl.lwjgl', 'lwjgl', '2.9.1')
+            includeVersion('org.lwjgl.lwjgl', 'lwjgl_util', '2.9.2-nightly-20140822')
+            includeVersion('org.scala-lang.modules', 'scala-xml_2.11', '1.0.2')
+            includeVersion('org.apache.logging.log4j', 'log4j-api', '2.15.0')
+            includeVersion('org.scala-lang', 'scala-library', '2.11.1')
+            includeVersion('org.scala-lang', 'scala-reflect', '2.11.1')
+            includeVersion('org.lwjgl.lwjgl', 'parent', '2.9.4-nightly-20150209')
+            includeVersion('com.mojang', 'patchy', '1.3.9')
+            includeVersion('oshi-project', 'oshi-core', '1.1')
+            includeVersion('net.java.dev.jna', 'jna', '4.4.0')
+            includeVersion('net.java.dev.jna', 'platform', '3.4.0')
+            includeVersion('com.ibm.icu', 'icu4j-core-mojang', '51.2')
+            includeVersion('net.sf.jopt-simple', 'jopt-simple', '5.0.3')
+            includeVersion('io.netty', 'netty-all', '4.1.9.Final')
+            includeVersion('org.apache.commons', 'commons-lang3', '3.5')
+            includeVersion('commons-io', 'commons-io', '2.5')
+            includeVersion('commons-codec', 'commons-codec', '1.10')
+            includeVersion('net.java.jinput', 'jinput', '2.0.5')
+            includeVersion('net.java.jutils', 'jutils', '1.0.0')
+            includeVersion('com.google.code.gson', 'gson', '2.8.0')
+            includeVersion('org.apache.commons', 'commons-compress', '1.8.1')
+            includeVersion('org.apache.httpcomponents', 'httpclient', '4.3.3')
+            includeVersion('commons-logging', 'commons-logging', '1.1.3')
+            includeVersion('org.apache.httpcomponents', 'httpcore', '4.3.2')
+            includeVersion('it.unimi.dsi', 'fastutil', '7.1.0')
+            includeVersion('org.lwjgl.lwjgl', 'lwjgl', '2.9.4-nightly-20150209')
+            includeVersion('org.lwjgl.lwjgl', 'lwjgl_util', '2.9.4-nightly-20150209')
+            includeVersion('org.lwjgl.lwjgl', 'lwjgl-platform', '2.9.4-nightly-20150209')
         }
+    }
     }
     flatDir {
         dirs("lib")
@@ -127,7 +179,7 @@ mcpForge {
     }
 
     enable {
-        cleanroomVersion = '0.6.13-alpha'
+        forgeVersion = '1.12.2-14.23.5.2860'
         mcpMappings = 'de.oceanlabs.mcp:mcp_stable:39-1.12@zip'
         obfuscateJar = !propertyBool('enable_shadow')
     }
@@ -195,16 +247,18 @@ if (useMixins) {
         if (!refmap.isBlank()) {
             add(refmap)
         }
-        messages([
-                ACCESSOR_TARGET_NOT_FOUND: 'disabled'
-        ])
-    }
+}
 }
 
 dependencies {
     if (useMixins) {
-        annotationProcessor 'com.cleanroommc:mixinextras-common:0.5.5'
-        annotationProcessor "com.cleanroommc:cleanmix:${propertyString('cleanmix_version')}"
+        annotationProcessor 'org.ow2.asm:asm:9.8'
+        annotationProcessor 'org.ow2.asm:asm-tree:9.8'
+        annotationProcessor 'org.ow2.asm:asm-commons:9.8'
+        annotationProcessor 'org.ow2.asm:asm-util:9.8'
+        annotationProcessor 'com.google.guava:guava:21.0'
+        annotationProcessor 'com.google.code.gson:gson:2.10.1'
+        annotationProcessor files("../gtlite-minimal-test/diagnostic-no-LiteCore-java21/mods/!mixinbooter-10.7.jar")
     }
     if (propertyBool('use_lombok_ap')) {
         compileOnly "org.projectlombok:lombok:${propertyString('lombok_version')}"
@@ -306,7 +360,7 @@ configurations.named('testRuntimeClasspath').configure {
 
 dependencies {
     if (propertyBool('enable_lwjglx')) {
-        testRuntimeOnly 'com.cleanroommc:lwjglx:1.0.0'
+        testRuntimeOnly files('../gamefixerupper-7abe7d9.dirty.jar')
     }
 }
 
@@ -368,7 +422,7 @@ tasks.matching { it.name.startsWith('preRun') }.configureEach {
 
 compileJava {
     dependsOn(generateTagsSource)
-    sourceCompatibility = targetCompatibility = JavaVersion.VERSION_25
+    sourceCompatibility = targetCompatibility = JavaVersion.VERSION_21
 }
 
 tasks.named('sourcesJar').configure {
@@ -390,7 +444,7 @@ jar {
     doFirst {
         manifest {
             def attribute_map = [:]
-            attribute_map['ModType'] = "CRL"
+            attribute_map['ModType'] = "FML"
             if (configurations.contain.size() > 0) {
                 attribute_map['ContainedDeps'] = configurations.contain.collect { it.name }.join(' ')
                 attribute_map['NonModDeps'] = true
@@ -404,7 +458,7 @@ jar {
             if (propertyBool('use_access_transformer')) {
                 attribute_map['FMLAT'] = propertyString('access_transformer_locations')
             }
-            attribute_map['MixinConfigs'] = 'ae2.default.mixins.json,ae2.mod.mixins.json'
+
             attributes(attribute_map)
         }
     }
@@ -432,7 +486,7 @@ tasks.named(reobfTaskName).configure {
 compileTestJava {
     dependsOn(syncDevResourcesToClasses)
     dependsOn(syncDevClassesToResources)
-    sourceCompatibility = targetCompatibility = JavaVersion.VERSION_25
+    sourceCompatibility = targetCompatibility = JavaVersion.VERSION_21
 }
 
 test {
@@ -527,8 +581,10 @@ tasks.withType(Test).configureEach { dependsOn(verifyNoJavaStreams) }
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+    options.release = 21
     options.compilerArgs += ['-Xlint:deprecation', '-Xlint:unchecked']
 }
 
 apply from: 'gradle/scripts/publishing.gradle'
 apply from: 'gradle/scripts/extra.gradle'
+

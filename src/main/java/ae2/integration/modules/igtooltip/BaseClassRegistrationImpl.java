@@ -6,14 +6,14 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.block.Block;
 import net.minecraft.tileentity.TileEntity;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.LogManager;
 
 import java.util.List;
 import java.util.Set;
 
 public class BaseClassRegistrationImpl implements BaseClassRegistration {
-    private static final Logger LOG = LoggerFactory.getLogger(BaseClassRegistrationImpl.class);
+    private static final Logger LOG = LogManager.getLogger(BaseClassRegistrationImpl.class);
 
     private final List<BaseClass> baseClasses = new ObjectArrayList<>();
     private final Set<BaseClass> partHostClasses = new ObjectOpenHashSet<>();

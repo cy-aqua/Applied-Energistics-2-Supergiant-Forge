@@ -396,7 +396,7 @@ public class WirelessTerminalGuiHost<T extends WirelessTerminalItem> extends Ite
         } else {
             MutableObject<ITextComponent> errorHolder = new MutableObject<>();
             if (getItem().getLinkedGrid(getItemStack(), this.terminalItem, getPlayer().world, errorHolder::setValue) == null) {
-                this.linkStatus = ILinkStatus.ofDisconnected(errorHolder.get());
+                this.linkStatus = ILinkStatus.ofDisconnected(errorHolder.getValue());
             } else {
                 this.linkStatus = ILinkStatus.ofDisconnected(PlayerMessages.OutOfRange.text());
             }

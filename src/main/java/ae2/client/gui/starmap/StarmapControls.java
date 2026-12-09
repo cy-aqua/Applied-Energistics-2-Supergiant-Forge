@@ -98,7 +98,7 @@ public final class StarmapControls {
             else search.setTerminalSearchTooltip(i == 0 ? GuiText.PatternAccessTerminalSearchTooltipInput
                 : GuiText.PatternAccessTerminalSearchTooltipOutput);
             search.setMaxStringLength(128);
-            search.setResponder(_ -> searchChanged());
+            search.setResponder(ignoredParameter1 -> searchChanged());
             searches[i] = search;
         }
     }

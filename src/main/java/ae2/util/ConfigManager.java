@@ -27,15 +27,15 @@ import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import net.minecraft.nbt.NBTTagCompound;
 import org.jetbrains.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.LogManager;
 
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 
 public final class ConfigManager implements IConfigManager {
-    private static final Logger LOG = LoggerFactory.getLogger(ConfigManager.class);
+    private static final Logger LOG = LogManager.getLogger(ConfigManager.class);
 
     private final Map<Setting<?>, Enum<?>> settings = new Reference2ObjectOpenHashMap<>();
     private final ReferenceOpenHashSet<Setting<?>> changedSettings = new ReferenceOpenHashSet<>();

@@ -77,7 +77,7 @@ public class NetworkAmountQueryPacket extends ServerboundPacket {
         for (long bits = terminals; bits != 0; bits &= bits - 1) {
             int slot = Long.numberOfTrailingZeros(bits);
             WirelessTerminalApi.TerminalContext context =
-                WirelessTerminalApi.findUsableWirelessTermOfPlayer(player, _ -> true, slot, isBaubleSlot);
+                WirelessTerminalApi.findUsableWirelessTermOfPlayer(player, ignoredParameter1 -> true, slot, isBaubleSlot);
             if (context != null) {
                 return context;
             }

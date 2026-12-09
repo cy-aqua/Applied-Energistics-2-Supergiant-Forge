@@ -128,7 +128,7 @@ class SaveRecoveryTest {
     @Test
     void malformedResourceListCannotClearTheExistingInventoryOrNotifyAPartialReplacement() {
         var notifications = new int[1];
-        var inventory = new ListCraftingInventory(_ -> notifications[0]++);
+        var inventory = new ListCraftingInventory(ignoredParameter1 -> notifications[0]++);
         var key = AEItemKey.of(Items.CARROT);
         inventory.insert(key, 7, Actionable.MODULATE);
         var malformed = new NBTTagList();

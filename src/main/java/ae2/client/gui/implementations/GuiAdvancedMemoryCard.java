@@ -176,7 +176,7 @@ public class GuiAdvancedMemoryCard extends AEBaseGui<ContainerAdvancedMemoryCard
             this.statusFilter,
             ignored -> true,
             this::toggleStatusFilter,
-            (_, value) -> setStatusFilter(value)));
+            (ignoredParameter1, value) -> setStatusFilter(value)));
         this.typeButton = addToLeftToolbar(new ToolbarButton(
             () -> null,
             () -> ItemStack.EMPTY,

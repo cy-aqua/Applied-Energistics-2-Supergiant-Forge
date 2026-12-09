@@ -74,8 +74,8 @@ import net.minecraft.util.text.ITextComponent;
 import net.minecraft.world.IBlockAccess;
 import net.minecraft.world.WorldServer;
 import org.jetbrains.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.LogManager;
 
 import java.util.List;
 import java.util.Objects;
@@ -88,7 +88,7 @@ public class FormationPlanePart extends UpgradeablePart
     private static final int ACTIVE_OPERATIONS_PER_TICK = 1;
     private static final String WORK_INTERVAL_TAG = "workInterval";
     private static final long DEFAULT_WORK_INTERVAL = 10L;
-    private static final Logger LOG = LoggerFactory.getLogger(FormationPlanePart.class);
+    private static final Logger LOG = LogManager.getLogger(FormationPlanePart.class);
     private final PlaneConnectionHelper connectionHelper = new PlaneConnectionHelper(this);
     private final MEStorageMonitor inventory = new InWorldStorage();
     private final ConfigInventory config;

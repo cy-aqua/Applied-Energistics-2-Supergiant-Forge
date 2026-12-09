@@ -40,8 +40,8 @@ import ae2.tile.misc.TileCharger;
 import ae2.tile.networking.TileCableBus;
 import ae2.tile.networking.TileCrystalResonanceGenerator;
 import ae2.tile.networking.TileDenseBeamFormer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.LogManager;
 
 import java.util.Locale;
 import java.util.ServiceLoader;
@@ -50,7 +50,7 @@ public final class TooltipProviders implements TooltipProvider {
 
     public static final ServiceLoader<TooltipProvider> LOADER = ServiceLoader.load(TooltipProvider.class,
         TooltipProviders.class.getClassLoader());
-    private static final Logger LOG = LoggerFactory.getLogger(TooltipProviders.class);
+    private static final Logger LOG = LogManager.getLogger(TooltipProviders.class);
 
     static {
         PartTooltips.addBody(IUsedChannelProvider.class, new ChannelDataProvider());

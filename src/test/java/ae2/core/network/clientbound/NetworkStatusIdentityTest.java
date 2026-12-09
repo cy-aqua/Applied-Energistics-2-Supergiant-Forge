@@ -135,7 +135,7 @@ class NetworkStatusIdentityTest {
         try {
             var container = allocate(ContainerNetworkStatus.class);
             var host = (IInWorldGridNodeHost) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[]{IInWorldGridNodeHost.class}, (_, method, _) -> primitiveDefault(method));
+                new Class<?>[]{IInWorldGridNodeHost.class}, (ignoredParameter1, method, ignoredParameter2) -> primitiveDefault(method));
             field(container, "gridHost").set(container, host);
             field(container, "gridSide").set(container, EnumFacing.NORTH);
             var resolve = ContainerNetworkStatus.class.getDeclaredMethod("resolveCurrentGrid");

@@ -62,7 +62,7 @@ class CraftingSubmissionPublicationTest {
         previousSide = field.get(FMLCommonHandler.instance());
         if (previousSide == null) field.set(FMLCommonHandler.instance(), Proxy.newProxyInstance(
             IFMLSidedHandler.class.getClassLoader(), new Class<?>[]{IFMLSidedHandler.class},
-            (_, method, _) -> method.getName().equals("getSide") ? Side.SERVER : null));
+            (ignoredParameter1, method, ignoredParameter2) -> method.getName().equals("getSide") ? Side.SERVER : null));
         Bootstrap.register();
         AEConfig.init();
         carrot = AEItemKey.of(Items.CARROT);
@@ -190,7 +190,7 @@ class CraftingSubmissionPublicationTest {
     void playerMetadataFailureHappensBeforeAnyInputExtraction() {
         var fixture = new Fixture();
         var source = (IActionSource) Proxy.newProxyInstance(IActionSource.class.getClassLoader(),
-            new Class<?>[]{IActionSource.class}, (_, method, _) -> {
+            new Class<?>[]{IActionSource.class}, (ignoredParameter3, method, ignoredParameter4) -> {
                 if (method.getName().equals("player")) throw new IllegalStateException("owner unavailable");
                 return Optional.empty();
             });
@@ -297,11 +297,11 @@ class CraftingSubmissionPublicationTest {
         fixture.missing.add(carrot, 7);
         fixture.extractLimit = 3;
         var calls = new int[2];
-        fixture.logic.addListener(_ -> {
+        fixture.logic.addListener(ignoredParameter5 -> {
             calls[0]++;
             throw new IllegalStateException("listener unavailable");
         });
-        fixture.logic.addListener(_ -> calls[1]++);
+        fixture.logic.addListener(ignoredParameter6 -> calls[1]++);
         var receipt = fixture.submit();
         assertTrue(receipt.successful());
         assertSame(fixture.crafting.links.getLast(), receipt.link());
@@ -362,7 +362,7 @@ class CraftingSubmissionPublicationTest {
         var listeners = new ArrayList<Consumer<AEKey>>();
         for (int index = 0; index < 2; index++) {
             final int current = index;
-            listeners.add(_ -> {
+            listeners.add(ignoredParameter7 -> {
                 calls[current]++;
                 if (!edited[0]) {
                     edited[0] = true;
@@ -387,8 +387,8 @@ class CraftingSubmissionPublicationTest {
         var fixture = new Fixture();
         var calls = new int[2];
         var nested = new boolean[1];
-        Consumer<AEKey> added = _ -> calls[1]++;
-        fixture.logic.addListener(_ -> {
+        Consumer<AEKey> added = ignoredParameter8 -> calls[1]++;
+        fixture.logic.addListener(ignoredParameter9 -> {
             calls[0]++;
             if (!nested[0]) {
                 nested[0] = true;
@@ -406,7 +406,7 @@ class CraftingSubmissionPublicationTest {
     @Test
     void fatalNotificationFailureStillPropagatesAndRemovalReleasesItsRegistration() {
         var fixture = new Fixture();
-        Consumer<AEKey> fatal = _ -> {
+        Consumer<AEKey> fatal = ignoredParameter10 -> {
             throw new OutOfMemoryError("fatal listener fixture");
         };
         fixture.logic.addListener(fatal);
@@ -415,7 +415,7 @@ class CraftingSubmissionPublicationTest {
         assertEquals(2, fixture.logic.getInventory().list.get(carrot));
         fixture.logic.removeListener(fatal);
         var calls = new int[1];
-        fixture.logic.addListener(_ -> calls[0]++);
+        fixture.logic.addListener(ignoredParameter11 -> calls[0]++);
         fixture.logic.getInventory().insert(carrot, 3, Actionable.MODULATE);
         assertEquals(5, fixture.logic.getInventory().list.get(carrot));
         assertEquals(1, calls[0]);
@@ -524,7 +524,7 @@ class CraftingSubmissionPublicationTest {
         fixture.submit();
         var replacementLink = new CraftingLink(CraftingCpuHelper.generateLinkData(UUID.randomUUID(), true, false),
             fixture.cluster);
-        var replacement = new ExecutingCraftingJob(fixture.plan, _ -> {
+        var replacement = new ExecutingCraftingJob(fixture.plan, ignoredParameter12 -> {
         }, replacementLink, null,
             CraftingJobOptions.DEFAULT);
         var jobField = CraftingCpuLogic.class.getDeclaredField("job");
@@ -561,7 +561,7 @@ class CraftingSubmissionPublicationTest {
             });
         fixture.patterns.put(pattern, 1);
         var receipt = fixture.submit();
-        var owned = new ExecutingCraftingJob(fixture.plan, _ -> {
+        var owned = new ExecutingCraftingJob(fixture.plan, ignoredParameter13 -> {
         }, (CraftingLink) fixture.logic.getLastLink(), 123,
             CraftingJobOptions.DEFAULT);
         var jobField = CraftingCpuLogic.class.getDeclaredField("job");
@@ -672,7 +672,7 @@ class CraftingSubmissionPublicationTest {
         private final ICraftingPlan plan;
         private final ICraftingRequester requester = (ICraftingRequester) Proxy.newProxyInstance(
             ICraftingRequester.class.getClassLoader(), new Class<?>[]{ICraftingRequester.class},
-            (_, method, args) -> switch (method.getName()) {
+            (ignoredParameter14, method, args) -> switch (method.getName()) {
                 case "getRequestedJobs" -> ImmutableSet.of();
                 case "jobStateChange" -> {
                     this.terminalCalls++;
@@ -698,7 +698,7 @@ class CraftingSubmissionPublicationTest {
 
         private Fixture() {
             var inventory = (MEStorageMonitor) Proxy.newProxyInstance(MEStorageMonitor.class.getClassLoader(),
-                new Class<?>[]{MEStorageMonitor.class}, (_, method, args) -> switch (method.getName()) {
+                new Class<?>[]{MEStorageMonitor.class}, (ignoredParameter15, method, args) -> switch (method.getName()) {
                     case "extract" -> {
                         extracts++;
                         yield Math.min((long) args[1], extractLimit);
@@ -710,10 +710,10 @@ class CraftingSubmissionPublicationTest {
                     default -> null;
                 });
             var storage = (IStorageService) Proxy.newProxyInstance(IStorageService.class.getClassLoader(),
-                new Class<?>[]{IStorageService.class}, (_, method, _) -> method.getName().equals("getInventory")
+                new Class<?>[]{IStorageService.class}, (ignoredParameter16, method, ignoredParameter17) -> method.getName().equals("getInventory")
                     ? inventory : null);
             grid = (IGrid) Proxy.newProxyInstance(IGrid.class.getClassLoader(), new Class<?>[]{IGrid.class},
-                (_, method, _) -> switch (method.getName()) {
+                (ignoredParameter18, method, ignoredParameter19) -> switch (method.getName()) {
                     case "getStorageService" -> storage;
                     case "getCraftingService" -> this.crafting;
                     default -> null;
@@ -724,7 +724,7 @@ class CraftingSubmissionPublicationTest {
             var used = new KeyCounter();
             used.add(carrot, 5);
             plan = (ICraftingPlan) Proxy.newProxyInstance(ICraftingPlan.class.getClassLoader(),
-                new Class<?>[]{ICraftingPlan.class}, (_, method, _) -> {
+                new Class<?>[]{ICraftingPlan.class}, (ignoredParameter20, method, ignoredParameter21) -> {
                     if (method.getName().equals(failedGetter)) throw new IllegalStateException("plan unavailable");
                     return switch (method.getName()) {
                         case "finalOutput" -> {

@@ -158,7 +158,7 @@ public class IngredientFlowService implements IGridService, IGridServiceProvider
             this.buckets.addLast(bucket);
         }
 
-        final ItemFlowAccumulator accumulator = bucket.byKey.computeIfAbsent(what, _ -> new ItemFlowAccumulator());
+        final ItemFlowAccumulator accumulator = bucket.byKey.computeIfAbsent(what, ignoredParameter1 -> new ItemFlowAccumulator());
         if (delta < 0) {
             accumulator.out = saturatingAdd(accumulator.out, positiveMagnitude(delta));
         } else {
@@ -168,7 +168,7 @@ public class IngredientFlowService implements IGridService, IGridServiceProvider
         DimensionalBlockPos location = resolveLocation(src);
         if (location != null) {
             final LocationFlow locationFlow = accumulator.byLocation
-                .computeIfAbsent(location, _ -> new LocationFlow());
+                .computeIfAbsent(location, ignoredParameter2 -> new LocationFlow());
             if (delta < 0) {
                 locationFlow.out = saturatingAdd(locationFlow.out, positiveMagnitude(delta));
             } else {
@@ -248,7 +248,7 @@ public class IngredientFlowService implements IGridService, IGridServiceProvider
         for (final Bucket bucket : this.buckets) {
             for (final Map.Entry<AEKey, ItemFlowAccumulator> entry : bucket.byKey.entrySet()) {
                 final ItemFlowAccumulator flow = entry.getValue();
-                final LongLongPair total = result.computeIfAbsent(entry.getKey(), _ -> new LongLongMutablePair(0, 0));
+                final LongLongPair total = result.computeIfAbsent(entry.getKey(), ignoredParameter3 -> new LongLongMutablePair(0, 0));
                 total.left(saturatingAdd(total.leftLong(), flow.in));
                 total.right(saturatingAdd(total.rightLong(), flow.out));
             }

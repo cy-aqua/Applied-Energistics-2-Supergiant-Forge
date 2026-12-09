@@ -51,7 +51,7 @@ class StarmapGridTest {
         previousSide = sideDelegate.get(FMLCommonHandler.instance());
         if (previousSide == null) {
             sideDelegate.set(FMLCommonHandler.instance(), proxy(IFMLSidedHandler.class,
-                (_, method, _) -> {
+                (ignoredParameter1, method, ignoredParameter2) -> {
                     if (method.getName().equals("getSide")) return Side.SERVER;
                     throw new AssertionError(method);
                 }));
@@ -83,13 +83,13 @@ class StarmapGridTest {
         provider.patterns.add(second);
         var providers = new NetworkCraftingProviders();
         providers.addProvider(provider);
-        var crafting = proxy(ICraftingService.class, (_, method, args) -> switch (method.getName()) {
+        var crafting = proxy(ICraftingService.class, (ignoredParameter3, method, args) -> switch (method.getName()) {
             case "getCraftablesVersion" -> providers.getCraftablesRevision();
             case "getCraftables" -> providers.getCraftables((AEKeyFilter) args[0]);
             case "getCraftingFor" -> providers.getCraftingFor((AEKey) args[0]);
             default -> throw new AssertionError(method);
         });
-        var grid = proxy(IGrid.class, (_, method, _) -> {
+        var grid = proxy(IGrid.class, (ignoredParameter4, method, ignoredParameter5) -> {
             if (method.getName().equals("getCraftingService")) return crafting;
             throw new AssertionError(method);
         });

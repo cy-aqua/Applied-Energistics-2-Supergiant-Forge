@@ -36,7 +36,7 @@ class StarmapRecipeBoardTest {
     }
 
     private static StarmapRecipeBoard board(boolean crafting, Supplier<GenericStack> result) throws IOException {
-        return board(crafting, result, (_, _) -> {
+        return board(crafting, result, (ignoredParameter1, ignoredParameter2) -> {
             throw new AssertionError("Unexpected quantity edit");
         });
     }

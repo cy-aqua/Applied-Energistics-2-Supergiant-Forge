@@ -367,11 +367,11 @@ public class AEConfig {
     }
 
     public ChannelMode getChannelMode() {
-        return GENERAL.channels == null ? ChannelMode.DEFAULT : GENERAL.channels;
+        return GENERAL.channels == null ? ChannelMode.INFINITE : GENERAL.channels;
     }
 
     public void setChannelMode(ChannelMode channelMode) {
-        GENERAL.channels = channelMode == null ? ChannelMode.DEFAULT : channelMode;
+        GENERAL.channels = channelMode == null ? ChannelMode.INFINITE : channelMode;
         this.save();
     }
 
@@ -700,7 +700,7 @@ public class AEConfig {
         public boolean blockUpdateLog;
         @Config.Name("channels")
         @Config.Comment("Changes the channel capacity that cables provide in AE2.")
-        public ChannelMode channels = ChannelMode.DEFAULT;
+        public ChannelMode channels = ChannelMode.INFINITE;
 
         @Config.Name("controllerMaxSizeX")
         @Config.Comment("Maximum size in blocks of an ME Controller structure along the X axis.")

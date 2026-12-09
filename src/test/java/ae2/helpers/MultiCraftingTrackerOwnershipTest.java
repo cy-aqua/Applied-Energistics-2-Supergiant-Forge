@@ -50,7 +50,7 @@ class MultiCraftingTrackerOwnershipTest {
             side.set(FMLCommonHandler.instance(), Proxy.newProxyInstance(
                 IFMLSidedHandler.class.getClassLoader(),
                 new Class<?>[]{IFMLSidedHandler.class},
-                (_, method, _) -> method.getName().equals("getSide")
+                (ignoredParameter1, method, ignoredParameter2) -> method.getName().equals("getSide")
                     ? Side.SERVER : null));
         }
         Bootstrap.register();

@@ -21,18 +21,21 @@ public record CraftConfirmCpuList(List<Entry> cpus) implements PacketWritable {
 
     @SuppressWarnings("unused")
     public CraftConfirmCpuList(ByteBuf data) {
-        PacketBuffer buffer = new PacketBuffer(data);
+        this(readEntries(new PacketBuffer(data)));
+    }
+
+    /** Java 21 has no flexible constructor bodies: read first, then delegate. */
+    private static List<Entry> readEntries(PacketBuffer buffer) {
         int count = buffer.readInt();
         if (count < 0 || count > MAX_CPU_LIST_ENTRIES
             || count > buffer.readableBytes() / MIN_CPU_LIST_ENTRY_BYTES) {
             throw new IllegalArgumentException("Invalid craft confirm CPU list entry count: " + count);
         }
-
         ObjectList<Entry> readCpus = new ObjectArrayList<>(count);
         for (int i = 0; i < count; i++) {
             readCpus.add(Entry.readFromPacket(buffer));
         }
-        this(Collections.unmodifiableList(readCpus));
+        return Collections.unmodifiableList(readCpus);
     }
 
     public static CraftConfirmCpuList fromRecords(List<CraftingCPURecord> records, int selectedCpuSerial,

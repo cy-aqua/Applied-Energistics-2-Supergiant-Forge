@@ -435,7 +435,7 @@ public class ColorApplicatorItem extends AEBasePoweredItem implements IBasicCell
                 }
             } else {
                 final ObjectList<AEItemKey> list = new ObjectArrayList<>();
-                keyList.forEach((entryKey, _) -> {
+                keyList.forEach((entryKey, ignoredParameter1) -> {
                     if (entryKey instanceof AEItemKey itemKey) {
                         list.add(itemKey);
                     }
