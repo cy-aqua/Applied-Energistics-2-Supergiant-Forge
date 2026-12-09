@@ -230,6 +230,27 @@ tasks.named('runServer') {
     dependsOn 'syncDevClassesToResources'
 }
 
+// fastutil must ship inside the jar (Minecraft 1.12 brings 7.1.0, the port needs 8.x) and has to be
+// relocated so the old copy on the classpath can never satisfy our calls. Only the shadow variant
+// does this, so a plain `jar` build stays untouched.
+def fastutilRuntimeJars = project.configurations.runtimeClasspath.filter {
+    it.name.startsWith('fastutil-')
+}
+
+if (propertyBool('enable_shadow')) {
+    tasks.withType(com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar).configureEach {
+        dependsOn('syncDevResourcesToClasses', 'syncDevClassesToResources')
+        archiveClassifier = 'all'
+        // The moddev runtime classpath does not expose this library to shadow's dependency
+        // filter, so its classes are added straight from the resolved artifact.
+        from({ fastutilRuntimeJars.collect { zipTree(it) } }) {
+            exclude 'META-INF/MANIFEST.MF', 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+        }
+        relocate 'it.unimi.dsi.fastutil', 'ae2.shadow.fastutil'
+        mergeServiceFiles()
+    }
+}
+
 if (propertyBool('enable_shadow')) {
     def reobfShadowJar = obfuscation.reobfuscate(tasks.named('shadowJar'), sourceSets.main)
     reobfTaskName = reobfShadowJar.name
@@ -474,7 +495,7 @@ shadowJar {
 
 tasks.named(reobfTaskName).configure {
     // MDG inherits the input classifier; the remapped jar is the main runtime artifact.
-    archiveClassifier = ''
+    archiveClassifier = 'all'
     doFirst {
         logging.captureStandardOutput LogLevel.INFO
     }
