@@ -213,9 +213,9 @@ public final class KeyTypeSelectionWindow<C extends AEBaseContainer & IKeyTypeSe
         }
 
         if (button != 0) return true;
-        Minecraft minecraft = Minecraft.getMinecraft();
         Point absoluteMouse = this.screenOrigin.move(mousePos.x(), mousePos.y());
         for (GuiButton widget : this.buttons) {
+            Minecraft minecraft = Minecraft.getMinecraft();
             if (widget.visible && widget.mousePressed(minecraft, absoluteMouse.x(), absoluteMouse.y())) {
                 widget.playPressSound(minecraft.getSoundHandler());
                 pressedWidget = widget;
