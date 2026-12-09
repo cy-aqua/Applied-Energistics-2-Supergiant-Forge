@@ -1446,6 +1446,7 @@ item.ae2.threshold_export_bus.name=ME Threshold Export Bus
 item.ae2.facade.name=Cable Facade
 item.ae2.p2p_tunnel.name=P2P Tunnel - %s
 item.ae2.fe_p2p_tunnel.name=FE
+item.ae2.gteu_p2p_tunnel.name=GTEU
 item.ae2.ic2_p2p_tunnel.name=EU
 item.ae2.fluid_cell_housing.name=ME Fluid Cell Housing
 item.ae2.fluid_p2p_tunnel.name=Fluid

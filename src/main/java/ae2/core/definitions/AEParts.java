@@ -64,6 +64,7 @@ import ae2.parts.networking.SmartCablePart;
 import ae2.parts.networking.SmartDenseCablePart;
 import ae2.parts.p2p.FEP2PTunnelPart;
 import ae2.parts.p2p.FluidP2PTunnelPart;
+import ae2.parts.p2p.GteuP2PTunnelPart;
 import ae2.parts.p2p.IC2P2PTunnelPart;
 import ae2.parts.p2p.ItemP2PTunnelPart;
 import ae2.parts.p2p.LightP2PTunnelPart;
@@ -221,6 +222,8 @@ public final class AEParts {
     public static final ItemDefinition<P2PPartItem<PatternProviderP2PTunnelPart>> PATTERN_PROVIDER_P2P_TUNNEL = createP2PPart(
         AEPartIds.PATTERN_PROVIDER_P2P_TUNNEL, PatternProviderP2PTunnelPart.class,
         PatternProviderP2PTunnelPart::new);
+    public static final ItemDefinition<P2PPartItem<GteuP2PTunnelPart>> GTEU_P2P_TUNNEL = createP2PPart(
+        AEPartIds.GTEU_P2P_TUNNEL, GteuP2PTunnelPart.class, GteuP2PTunnelPart::new);
 
     private static final ItemDefinition<?>[] PARTS = {
         STORAGE_BUS,
@@ -269,6 +272,7 @@ public final class AEParts {
         FE_P2P_TUNNEL,
         IC2_P2P_TUNNEL,
         LIGHT_P2P_TUNNEL,
+        GTEU_P2P_TUNNEL,
         PATTERN_PROVIDER_P2P_TUNNEL
     };
 
