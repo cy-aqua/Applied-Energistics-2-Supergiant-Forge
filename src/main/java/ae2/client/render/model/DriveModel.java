@@ -41,6 +41,8 @@ import java.util.Optional;
 import java.util.function.Function;
 
 public class DriveModel implements BasicUnbakedModel {
+    private static final org.apache.logging.log4j.Logger LOGGER =
+        org.apache.logging.log4j.LogManager.getLogger(DriveModel.class);
     private static final ResourceLocation MODEL_BASE = AppEng.makeId("block/drive/drive_base");
     private static final ResourceLocation MODEL_CELL_EMPTY = AppEng.makeId("block/drive/drive_cell_empty");
 
@@ -59,22 +61,36 @@ public class DriveModel implements BasicUnbakedModel {
                                      @NotNull Function<ResourceLocation, TextureAtlasSprite> bakedTextureGetter) {
         Map<Item, IBakedModel> cellModels = new Reference2ObjectOpenHashMap<>();
 
-        try {
-            for (var entry : StorageCellModels.models().entrySet()) {
+        // A cell model this client cannot bake must not take the drive (or the game) down: skip it
+        // and let the default cell model stand in for that item.
+        for (var entry : StorageCellModels.models().entrySet()) {
+            try {
                 cellModels.put(entry.getKey(),
                     ModelLoaderRegistry.getModel(entry.getValue()).bake(state, format, bakedTextureGetter));
+            } catch (Exception skip) {
+                LOGGER.warn("Skipping unbakeable drive cell model {}", entry.getValue(), skip);
             }
+        }
 
-            IBakedModel baseModel = ModelLoaderRegistry.getModel(MODEL_BASE).bake(state, format, bakedTextureGetter);
-            IBakedModel defaultCellModel = ModelLoaderRegistry.getModel(StorageCellModels.getDefaultModel())
-                                                              .bake(state, format, bakedTextureGetter);
-            cellModels.put(Items.AIR,
-                ModelLoaderRegistry.getModel(MODEL_CELL_EMPTY).bake(state, format, bakedTextureGetter));
-            TRSRTransformation transform = state.apply(Optional.empty())
-                                                .orElse(TRSRTransformation.identity());
-            return new DriveBakedModel(baseModel, cellModels, defaultCellModel, transform);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+        IBakedModel baseModel = bakeOrMissing(MODEL_BASE, state, format, bakedTextureGetter);
+        IBakedModel defaultCellModel = bakeOrMissing(StorageCellModels.getDefaultModel(), state, format,
+            bakedTextureGetter);
+        IBakedModel emptyCell = bakeOrMissing(MODEL_CELL_EMPTY, state, format, bakedTextureGetter);
+        cellModels.put(Items.AIR, emptyCell == null ? defaultCellModel : emptyCell);
+        TRSRTransformation transform = state.apply(Optional.empty())
+                                            .orElse(TRSRTransformation.identity());
+        return new DriveBakedModel(baseModel, cellModels, defaultCellModel, transform);
+    }
+
+    /** Bake one model, falling back to the missing model so a bad resource never crashes startup. */
+    private static IBakedModel bakeOrMissing(ResourceLocation model, IModelState state, VertexFormat format,
+                                             Function<ResourceLocation, TextureAtlasSprite> textures) {
+        try {
+            return ModelLoaderRegistry.getModel(model).bake(state, format, textures);
+        } catch (Exception broken) {
+            LOGGER.warn("Falling back to the missing model for {}", model, broken);
+            return net.minecraft.client.Minecraft.getMinecraft().getBlockRendererDispatcher()
+                .getBlockModelShapes().getModelManager().getMissingModel();
         }
     }
 }
