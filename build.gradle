@@ -392,9 +392,9 @@ if (!propertyBool('enable_shadow')) {
 def syncDevResourcesToClasses = tasks.register('syncDevResourcesToClasses', Copy) {
     dependsOn(tasks.named('processResources'))
     doFirst {
-        delete(fileTree(layout.buildDirectory.dir('classes/java/main')) {
+        fileTree(layout.buildDirectory.dir('classes/java/main')) {
             exclude('**/*.class')
-        })
+        }.files.each { delete(it) }
     }
     from(layout.buildDirectory.dir('resources/main')) {
         exclude('**/*.class')
@@ -414,9 +414,9 @@ def stageDevClassFiles = tasks.register('stageDevClassFiles', Sync) {
 def syncDevClassesToResources = tasks.register('syncDevClassesToResources', Copy) {
     dependsOn(stageDevClassFiles, tasks.named('processResources'))
     doFirst {
-        delete(fileTree(layout.buildDirectory.dir('resources/main')) {
+        fileTree(layout.buildDirectory.dir('resources/main')) {
             include('**/*.class')
-        })
+        }.files.each { delete(it) }
     }
     from(layout.buildDirectory.dir('tmp/devmod-classes'))
     into(layout.buildDirectory.dir('resources/main'))
@@ -639,6 +639,10 @@ tasks.register('verifyProductionBootstrap') {
         def artifact = tasks.named(reobfTaskName).get().archiveFile.get().asFile
         def zip = new java.util.jar.JarFile(artifact)
         try {
+            fileTree('src/main/resources/assets').files.each { resource ->
+                def name = 'assets/' + file('src/main/resources/assets').toPath().relativize(resource.toPath()).toString().replace('\\', '/')
+                assert zip.getEntry(name) != null : 'Production jar lost resource ' + name
+            }
             def attrs = zip.manifest.mainAttributes
             if (propertyBool('is_coremod')) {
                 def entry = propertyString('coremod_plugin_class_name')
