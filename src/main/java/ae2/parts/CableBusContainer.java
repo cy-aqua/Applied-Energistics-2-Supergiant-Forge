@@ -463,7 +463,7 @@ public class CableBusContainer implements IPartHost, ICableBusContainer {
         }
 
         if (!drops.isEmpty()) {
-            Platform.spawnDrops(tile.getWorld(), tile.getPos(), drops);
+            Platform.giveOrDropDrops(player, tile.getWorld(), tile.getPos(), drops);
         }
         return true;
     }

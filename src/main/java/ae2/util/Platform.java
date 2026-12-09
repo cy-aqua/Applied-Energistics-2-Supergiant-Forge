@@ -29,6 +29,7 @@ import ae2.integration.modules.inventorytweaks.InventoryTweaksModule;
 import ae2.util.helpers.P2PHelper;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.entity.item.EntityItem;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
@@ -204,6 +205,36 @@ public final class Platform {
         return EnumFacing.getFacingFromVector(newForward.getX(), newForward.getY(), newForward.getZ());
     }
 
+    /**
+     * Wrench removals hand their result straight to the player and only fall back to a dropped entity
+     * when the inventory cannot take it (or there is no player). Creative players keep the vanishing
+     * behaviour of vanilla so nothing can be duplicated out of thin air.
+     */
+    public static void giveOrDropDrops(@Nullable EntityPlayer player, World level, BlockPos pos,
+                                       List<ItemStack> drops) {
+        if (level == null || level.isRemote) {
+            return;
+        }
+
+        List<ItemStack> leftover = new ObjectArrayList<>();
+        for (var stack : drops) {
+            if (stack == null || stack.isEmpty()) {
+                continue;
+            }
+            if (player == null || player.capabilities.isCreativeMode) {
+                continue;
+            }
+            ItemStack remaining = stack.copy();
+            boolean stored = player.inventory.addItemStackToInventory(remaining);
+            if (!stored || !remaining.isEmpty()) {
+                leftover.add(remaining.isEmpty() ? stack.copy() : remaining);
+            }
+        }
+
+        if (!leftover.isEmpty()) {
+            spawnDrops(level, pos, leftover);
+        }
+    }
     public static void spawnDrops(World level, BlockPos pos, List<ItemStack> drops) {
         if (level == null || level.isRemote) {
             return;

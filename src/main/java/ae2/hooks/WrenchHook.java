@@ -125,7 +125,7 @@ public final class WrenchHook {
                 world.removeTileEntity(pos);
             }
             world.setBlockToAir(pos);
-            Platform.spawnDrops(world, pos, drops);
+            Platform.giveOrDropDrops(player, world, pos, drops);
             world.playSound(null, pos, SoundEvents.ENTITY_ITEMFRAME_REMOVE_ITEM, SoundCategory.BLOCKS, 0.7F, 1.0F);
         }
 
