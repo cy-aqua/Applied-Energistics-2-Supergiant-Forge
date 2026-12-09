@@ -389,18 +389,18 @@ if (!propertyBool('enable_shadow')) {
     shadowJar.enabled = false
 }
 
-def syncDevResourcesToClasses = tasks.register('syncDevResourcesToClasses', Copy) {
+// ModDevGradle may already place resources alongside classes. Never delete or
+// copy a directory onto itself; retain mirrors only for separated output layouts.
+def syncDevResourcesToClasses = tasks.register('syncDevResourcesToClasses') {
     dependsOn(tasks.named('processResources'))
-    doFirst {
-        fileTree(layout.buildDirectory.dir('classes/java/main')) {
-            exclude('**/*.class')
-        }.files.each { delete(it) }
+    doLast {
+        if (tasks.named('processResources').get().destinationDir.canonicalFile == layout.buildDirectory.dir('classes/java/main').get().asFile.canonicalFile) return
+        fileTree(layout.buildDirectory.dir('classes/java/main')) { exclude('**/*.class') }.files.each { delete(it) }
+        project.copy {
+            from({ tasks.named('processResources').get().destinationDir }) { exclude('**/*.class') }
+            into(layout.buildDirectory.dir('classes/java/main'))
+        }
     }
-    from(layout.buildDirectory.dir('resources/main')) {
-        exclude('**/*.class')
-    }
-    into(layout.buildDirectory.dir('classes/java/main'))
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
 def stageDevClassFiles = tasks.register('stageDevClassFiles', Sync) {
@@ -411,15 +411,16 @@ def stageDevClassFiles = tasks.register('stageDevClassFiles', Sync) {
     into(layout.buildDirectory.dir('tmp/devmod-classes'))
 }
 
-def syncDevClassesToResources = tasks.register('syncDevClassesToResources', Copy) {
+def syncDevClassesToResources = tasks.register('syncDevClassesToResources') {
     dependsOn(stageDevClassFiles, tasks.named('processResources'))
-    doFirst {
-        fileTree(layout.buildDirectory.dir('resources/main')) {
-            include('**/*.class')
-        }.files.each { delete(it) }
+    doLast {
+        if (tasks.named('processResources').get().destinationDir.canonicalFile == layout.buildDirectory.dir('classes/java/main').get().asFile.canonicalFile) return
+        fileTree(tasks.named('processResources').get().destinationDir) { include('**/*.class') }.files.each { delete(it) }
+        project.copy {
+            from(layout.buildDirectory.dir('tmp/devmod-classes'))
+            into({ tasks.named('processResources').get().destinationDir })
+        }
     }
-    from(layout.buildDirectory.dir('tmp/devmod-classes'))
-    into(layout.buildDirectory.dir('resources/main'))
 }
 
 tasks.withType(Javadoc).configureEach {
