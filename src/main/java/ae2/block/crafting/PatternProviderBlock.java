@@ -83,6 +83,13 @@ public class PatternProviderBlock extends AEBaseTileBlock<TilePatternProvider> {
     @Override
     public boolean onBlockActivated(World world, BlockPos pos, IBlockState state, EntityPlayer player, EnumHand hand,
                                     EnumFacing facing, float hitX, float hitY, float hitZ) {
+        ItemStack heldForRename = player.getHeldItem(hand);
+        if (!heldForRename.isEmpty()
+            && ae2.core.definitions.AEItems.CERTUS_QUARTZ_KNIFE.item() != null
+            && heldForRename.getItem() == ae2.core.definitions.AEItems.CERTUS_QUARTZ_KNIFE.item()) {
+            // The quartz knife renames the provider through its own item interaction.
+            return false;
+        }
         if (super.onBlockActivated(world, pos, state, player, hand, facing, hitX, hitY, hitZ)) {
             return true;
         }
