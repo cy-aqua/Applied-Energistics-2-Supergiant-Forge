@@ -163,10 +163,7 @@ public class TextComponentItemStack implements ICustomTextComponent {
 
     @Override
     public int hashCode() {
-        return Objects.hash(
-            this.itemStack.writeToNBT(new NBTTagCompound()).toString(),
-            this.style,
-            this.siblings);
+        return TextComponents.componentKey(this).hashCode();
     }
 
     private ITextComponent createDecorations() {

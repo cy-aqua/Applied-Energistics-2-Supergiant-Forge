@@ -50,6 +50,20 @@ public final class TextComponents {
             return "null";
         }
 
+        if (component instanceof ICustomTextComponent custom) {
+            // Vanilla 1.12 only accepts its own component implementations.
+            // Preserve the custom payload and decorations without calling Style.hashCode().
+            var json = new com.google.gson.JsonObject();
+            json.addProperty("type", custom.getTypeId());
+            json.add("payload", custom.writeJson());
+            var decorations = new net.minecraft.util.text.TextComponentString("");
+            decorations.setStyle(component.getStyle().createDeepCopy());
+            for (var sibling : component.getSiblings()) {
+                json.addProperty("sibling" + json.size(), componentKey(sibling));
+            }
+            json.addProperty("style", ITextComponent.Serializer.componentToJson(decorations));
+            return json.toString();
+        }
         return ITextComponent.Serializer.componentToJson(component);
     }
 }

@@ -259,6 +259,10 @@ public final class Blitter {
     }
 
     public void blit() {
+        GlStateManager.setActiveTexture(net.minecraft.client.renderer.OpenGlHelper.defaultTexUnit);
+        GlStateManager.enableTexture2D();
+        GlStateManager.enableAlpha();
+        GlStateManager.colorMask(true, true, true, true);
         Minecraft.getMinecraft().getTextureManager().bindTexture(this.texture);
 
         float minU;

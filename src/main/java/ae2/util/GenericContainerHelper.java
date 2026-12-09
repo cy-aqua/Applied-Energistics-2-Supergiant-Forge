@@ -15,6 +15,23 @@ public final class GenericContainerHelper {
     private GenericContainerHelper() {
     }
 
+    /** Probe the actual Forge bucket policy, including registered mod fluids without world blocks. */
+    public static boolean canFillEmptyBucket(ae2.api.stacks.AEFluidKey key) {
+        return canFillContainer(new ItemStack(net.minecraft.init.Items.BUCKET), key, 1000);
+    }
+
+    public static boolean canFillContainer(ItemStack container, ae2.api.stacks.AEFluidKey key, int amount) {
+        if (key == null || amount <= 0 || container.isEmpty()) { return false; }
+        var copy = container.copy();
+        copy.setCount(1);
+        var handler = FluidUtil.getFluidHandler(copy);
+        if (handler == null || handler.fill(key.toStack(amount), true) != amount) {
+            return false;
+        }
+        var result = FluidUtil.getFluidContained(handler.getContainer());
+        return result != null && result.amount == amount && key.matches(result);
+    }
+
     @Nullable
     public static GenericStack getContainedFluidStack(ItemStack stack) {
         if (stack.isEmpty()) {

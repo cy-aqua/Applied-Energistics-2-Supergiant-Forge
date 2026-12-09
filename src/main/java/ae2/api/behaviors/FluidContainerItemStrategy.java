@@ -40,6 +40,7 @@ class FluidContainerItemStrategy
 
     @Override
     public long extract(Context context, AEFluidKey what, long amount, Actionable mode) {
+        if (amount <= 0) { return 0; }
         ItemStack stack = context.getStack();
         ItemStack copy = stack.copy();
         copy.setCount(1);
@@ -48,8 +49,8 @@ class FluidContainerItemStrategy
             return 0;
         }
 
-        FluidStack drained = fluidHandler.drain(what.toStack(Ints.saturatedCast(amount)), mode.getFluidAction());
-        int extracted = drained != null ? drained.amount : 0;
+        FluidStack drained = fluidHandler.drain(what.toStack(Ints.saturatedCast(amount)), true);
+        int extracted = drained != null && what.matches(drained) && drained.amount <= amount ? drained.amount : 0;
         if (extracted > 0 && mode == Actionable.MODULATE) {
             stack.shrink(1);
             context.addOverflow(fluidHandler.getContainer());
@@ -59,6 +60,7 @@ class FluidContainerItemStrategy
 
     @Override
     public long insert(Context context, AEFluidKey what, long amount, Actionable mode) {
+        if (amount <= 0) { return 0; }
         ItemStack stack = context.getStack();
         ItemStack copy = stack.copy();
         copy.setCount(1);
@@ -67,7 +69,8 @@ class FluidContainerItemStrategy
             return 0;
         }
 
-        int filled = fluidHandler.fill(what.toStack(Ints.saturatedCast(amount)), mode.getFluidAction());
+        int filled = fluidHandler.fill(what.toStack(Ints.saturatedCast(amount)), true);
+        if (filled < 0 || filled > amount) { return 0; }
         if (filled > 0 && mode == Actionable.MODULATE) {
             stack.shrink(1);
             context.addOverflow(fluidHandler.getContainer());

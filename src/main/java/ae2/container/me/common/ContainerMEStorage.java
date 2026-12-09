@@ -744,7 +744,7 @@ public class ContainerMEStorage extends AEBaseContainer
         boolean grabbedEmptyBucket = false;
         AEFluidKey fluidKey = clickedKey instanceof AEFluidKey ? (AEFluidKey) clickedKey : null;
         if (getCarried().isEmpty() && fluidKey != null
-            && fluidKey.getFluid().getBlock() != null) {
+            && ae2.util.GenericContainerHelper.canFillEmptyBucket(fluidKey)) {
             if (storage.extract(AEItemKey.of(Items.BUCKET), 1, Actionable.MODULATE, getActionSource()) >= 1) {
                 setCarried(new ItemStack(Items.BUCKET));
                 grabbedEmptyBucket = true;

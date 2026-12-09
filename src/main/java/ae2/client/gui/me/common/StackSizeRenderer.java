@@ -32,16 +32,17 @@ import net.minecraft.client.renderer.GlStateManager;
 public class StackSizeRenderer {
     private static void renderSizeLabelInternal(FontRenderer fontRenderer, float xPos, float yPos, String text,
                                                 boolean largeFonts) {
-        final float scaleFactor = largeFonts ? 0.85f : 0.666f;
-        final float inverseScaleFactor = 1.0f / scaleFactor;
-        final int offset = largeFonts ? 0 : -1;
-
+        GlStateManager.setActiveTexture(net.minecraft.client.renderer.OpenGlHelper.defaultTexUnit);
+        GlStateManager.enableTexture2D();
+        GlStateManager.enableAlpha();
+        GlStateManager.colorMask(true, true, true, true);
+        GlStateManager.color(1, 1, 1, 1);
         GlStateManager.disableLighting();
         GlStateManager.disableDepth();
         GlStateManager.disableBlend();
-        final int x = (int) ((xPos + offset + 16.0f + 2.0f - fontRenderer.getStringWidth(text) * scaleFactor)
-            * inverseScaleFactor);
-        final int y = (int) ((yPos + offset + 16.0f - 5.0f * scaleFactor) * inverseScaleFactor);
+        var layout = labelLayout(xPos, yPos, fontRenderer.getStringWidth(text), largeFonts);
+        final int x = layout.x();
+        final int y = layout.y();
         fontRenderer.drawString(text, x + 1, y + 1, 0x413f54);
         fontRenderer.drawString(text, x, y, 0xffffff);
         GlStateManager.enableBlend();
@@ -61,9 +62,18 @@ public class StackSizeRenderer {
         GlStateManager.translate(0, 0, GuiRenderLayers.ITEM_AMOUNT);
         GlStateManager.scale(scaleFactor, scaleFactor, scaleFactor);
 
-        renderSizeLabelInternal(fontRenderer, xPos, yPos, text, largeFonts);
-
-        GlStateManager.popMatrix();
+        try {
+            renderSizeLabelInternal(fontRenderer, xPos, yPos, text, largeFonts);
+        } finally {
+            GlStateManager.popMatrix();
+        }
     }
 
+    static LabelLayout labelLayout(float xPos, float yPos, int textWidth, boolean largeFonts) {
+        float scale = largeFonts ? 0.85f : 0.666f;
+        int offset = largeFonts ? 0 : -1;
+        return new LabelLayout((int) ((xPos + offset + 18 - textWidth * scale) / scale),
+            (int) ((yPos + offset + 16 - 5 * scale) / scale), scale);
+    }
+    record LabelLayout(int x, int y, float scale) {}
 }

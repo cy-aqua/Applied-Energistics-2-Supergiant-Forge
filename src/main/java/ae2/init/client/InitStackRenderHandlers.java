@@ -194,8 +194,7 @@ public final class InitStackRenderHandlers {
         public void drawOnBlockFace(AEFluidKey what, float scale, int combinedLight, World level) {
             FluidStack fluidStack = what.toStack(1);
             Fluid fluid = what.getFluid();
-            TextureAtlasSprite sprite = Minecraft.getMinecraft().getTextureMapBlocks()
-                                                 .getAtlasSprite(fluid.getStill(fluidStack).toString());
+            TextureAtlasSprite sprite = FluidBlitter.getStillSprite(fluidStack);
             int color = fluid.getColor(fluidStack);
             float r = (color >> 16 & 255) / 255.0f;
             float g = (color >> 8 & 255) / 255.0f;

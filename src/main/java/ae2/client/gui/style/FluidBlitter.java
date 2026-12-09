@@ -60,8 +60,7 @@ public final class FluidBlitter {
             still = fluid.getStill();
         }
 
-        return Minecraft.getMinecraft()
-                        .getTextureMapBlocks()
-                        .getAtlasSprite(still.toString());
+        var atlas = Minecraft.getMinecraft().getTextureMapBlocks();
+        return still == null ? atlas.getMissingSprite() : atlas.getAtlasSprite(still.toString());
     }
 }
