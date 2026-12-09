@@ -457,17 +457,17 @@ jar {
     // Keep the named development jar alongside the production jar for release uploads.
     destinationDirectory = layout.buildDirectory.dir('libs')
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    if (configurations.contain.size() > 0) {
+    if (project.configurations.contain.size() > 0) {
         into('/') {
-            from configurations.contain
+            from project.configurations.contain
         }
     }
     doFirst {
         manifest {
             def attribute_map = [:]
             attribute_map['ModType'] = "FML"
-            if (configurations.contain.size() > 0) {
-                attribute_map['ContainedDeps'] = configurations.contain.collect { it.name }.join(' ')
+            if (project.configurations.contain.size() > 0) {
+                attribute_map['ContainedDeps'] = project.configurations.contain.collect { it.name }.join(' ')
                 attribute_map['NonModDeps'] = true
             }
             if (propertyBool('is_coremod')) {
@@ -488,6 +488,27 @@ jar {
 
 
 shadowJar {
+    doFirst {
+        manifest {
+            def attribute_map = [:]
+            attribute_map['ModType'] = "FML"
+            if (project.configurations.contain.size() > 0) {
+                attribute_map['ContainedDeps'] = project.configurations.contain.collect { it.name }.join(' ')
+                attribute_map['NonModDeps'] = true
+            }
+            if (propertyBool('is_coremod')) {
+                attribute_map['FMLCorePlugin'] = propertyString('coremod_plugin_class_name')
+                if (propertyBool('coremod_includes_mod')) {
+                    attribute_map['FMLCorePluginContainsFMLMod'] = true
+                }
+            }
+            if (propertyBool('use_access_transformer')) {
+                attribute_map['FMLAT'] = propertyString('access_transformer_locations')
+            }
+
+            attributes(attribute_map)
+        }
+    }
     configurations = [project.configurations.shadow]
     archiveClassifier = "shadow"
 }
@@ -609,3 +630,42 @@ tasks.withType(JavaCompile).configureEach {
 apply from: 'gradle/scripts/publishing.gradle'
 apply from: 'gradle/scripts/extra.gradle'
 
+
+// Inspect the production reobfuscated archive, never only the named development classes.
+tasks.register('verifyProductionBootstrap') {
+    group = 'verification'
+    dependsOn(tasks.named(reobfTaskName))
+    doLast {
+        def artifact = tasks.named(reobfTaskName).get().archiveFile.get().asFile
+        def zip = new java.util.jar.JarFile(artifact)
+        try {
+            def attrs = zip.manifest.mainAttributes
+            if (propertyBool('is_coremod')) {
+                def entry = propertyString('coremod_plugin_class_name')
+                assert attrs.getValue('FMLCorePlugin') == entry : 'Production jar lost its early coremod entry'
+                assert zip.getEntry(entry.replace('.', '/') + '.class') != null
+                if (propertyBool('coremod_includes_mod')) assert attrs.getValue('FMLCorePluginContainsFMLMod') == 'true'
+                def urls = ([artifact] + sourceSets.main.compileClasspath.files).collect { it.toURI().toURL() } as URL[]
+                def loader = new URLClassLoader(urls, ClassLoader.getPlatformClassLoader())
+                try {
+                    def core = loader.loadClass(entry).getDeclaredConstructor().newInstance()
+                    if (core.class.methods.any { it.name == 'getMixinConfigs' }) {
+                        core.getMixinConfigs().each { name ->
+                            def resource = zip.getEntry(name)
+                            assert resource != null : 'Missing early mixin config ' + name
+                            def config = new groovy.json.JsonSlurper().parse(zip.getInputStream(resource))
+                            ((config.mixins ?: []) + (config.client ?: []) + (config.server ?: [])).each { mixin ->
+                                assert zip.getEntry((config.package + '.' + mixin).replace('.', '/') + '.class') != null
+                            }
+                            if (config.refmap) assert zip.getEntry(config.refmap) != null
+                        }
+                    }
+                } finally { loader.close() }
+            }
+            if (propertyBool('use_access_transformer')) {
+                assert attrs.getValue('FMLAT') == propertyString('access_transformer_locations')
+            }
+            println('Verified production bootstrap metadata and early loader: ' + artifact)
+        } finally { zip.close() }
+    }
+}
