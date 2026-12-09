@@ -489,6 +489,10 @@ jar {
 
 
 shadowJar {
+    // ModDevGradle adds the AP refmap to jar, but ShadowJar needs it explicitly.
+    if (propertyBool('use_mixins') && !propertyString('mixin_refmap').isBlank()) {
+        from(layout.buildDirectory.file('mixin/' + propertyString('mixin_refmap')))
+    }
     doFirst {
         manifest {
             def attribute_map = [:]
