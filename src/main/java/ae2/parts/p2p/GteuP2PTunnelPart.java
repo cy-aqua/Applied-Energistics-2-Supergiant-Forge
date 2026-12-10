@@ -44,6 +44,10 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     private static final String ENERGY_CONTAINER = "gregtech.api.capability.IEnergyContainer";
     private static final String GT_CAPABILITIES = "gregtech.api.capability.GregtechCapabilities";
     private static final String CAPABILITY_FIELD = "CAPABILITY_ENERGY_CONTAINER";
+    /** GregTech moves EU as voltage * amperage, and the tunnel keeps 5% of what it carries. */
+    private static final double TRANSFER_EFFICIENCY = 0.95;
+    private static final long DEFAULT_VOLTAGE = 8192L;
+    private static final long DEFAULT_AMPERAGE = 4L;
 
     private static final Class<?> ENERGY_CONTAINER_CLASS;
     private static final Capability<Object> ENERGY_CAPABILITY;
@@ -129,9 +133,10 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         public Object invoke(Object proxy, Method method, Object[] args) {
             switch (method.getName()) {
                 case "acceptEnergyFromNetwork": {
-                    long amount = args != null && args.length > 1 && args[1] instanceof Long value ? value : 0L;
-                    long voltage = args != null && args.length > 2 && args[2] instanceof Long value ? value : 0L;
-                    return this.part.acceptEnergy(amount, voltage);
+                    // GTCEu signature: (side, voltage, amperage); the packet size is voltage * amperage.
+                    long voltage = args != null && args.length > 1 && args[1] instanceof Long value ? value : 0L;
+                    long amperage = args != null && args.length > 2 && args[2] instanceof Long value ? value : 0L;
+                    return this.part.acceptEnergy(voltage, amperage);
                 }
                 case "getEnergyCanBeInserted":
                     return Long.MAX_VALUE;
@@ -140,20 +145,20 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
                 case "getEnergyStored":
                     return this.part.getNetworkStored();
                 case "getInputAmperage":
-                    return 1L;
+                    return DEFAULT_AMPERAGE;
                 case "getInputVoltage":
-                    return 32L;
+                    return DEFAULT_VOLTAGE;
                 case "getOutputAmperage":
-                    return 1L;
+                    return DEFAULT_AMPERAGE;
                 case "getOutputVoltage":
-                    return 32L;
+                    return DEFAULT_VOLTAGE;
                 case "inputsEnergy":
-                    return true;
+                    return this.part.isInputTunnel();
                 case "outputsEnergy":
-                    return true;
+                    return !this.part.isInputTunnel();
                 case "changeEnergy": {
                     long delta = args != null && args.length > 0 && args[0] instanceof Long value ? value : 0L;
-                    return delta > 0 ? this.part.acceptEnergy(delta, 32L) : 0L;
+                    return delta > 0 ? this.part.acceptEnergy(DEFAULT_VOLTAGE, Math.max(1L, delta / DEFAULT_VOLTAGE)) : 0L;
                 }
                 case "removeEnergy": {
                     long amount = args != null && args.length > 0 && args[0] instanceof Long value ? value : 0L;
@@ -161,7 +166,7 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
                 }
                 case "addEnergy": {
                     long amount = args != null && args.length > 0 && args[0] instanceof Long value ? value : 0L;
-                    return this.part.acceptEnergy(amount, 32L);
+                    return this.part.acceptEnergy(DEFAULT_VOLTAGE, Math.max(1L, amount / DEFAULT_VOLTAGE));
                 }
                 case "toString":
                     return "GteuP2PTunnel[" + this.part.getFrequency() + "]";
@@ -200,13 +205,13 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         return this.getInput() == null;
     }
 
-    long acceptEnergy(long amount, long voltage) {
-        if (amount <= 0) {
+    long acceptEnergy(long voltage, long amperage) {
+        if (voltage <= 0 || amperage <= 0) {
             return 0;
         }
         if (!this.isInputTunnel()) {
             // Output tunnels only hand energy to the machine in front of them.
-            return this.pushToNeighbour(amount, voltage);
+            return this.pushToNeighbour(voltage, amperage);
         }
 
         java.util.List<GteuP2PTunnelPart> outputs = this.getOutputs();
@@ -214,54 +219,64 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0;
         }
 
-        long perOutput = amount / outputs.size();
-        long overflow = amount % outputs.size();
-        long accepted = 0;
+        // Fixed 5% loss on everything the tunnel carries: the outputs receive 95% of the input packet.
+        long transferableAmperage = Math.max(1L, (long) Math.floor(amperage * TRANSFER_EFFICIENCY));
+        long perOutput = transferableAmperage / outputs.size();
+        long overflow = transferableAmperage % outputs.size();
+
+        long acceptedAmperage = 0;
         for (int i = 0; i < outputs.size(); i++) {
             long share = perOutput + (i == 0 ? overflow : 0);
             if (share <= 0) {
                 continue;
             }
-            accepted += outputs.get(i).pushToNeighbour(share, voltage);
+            long moved = outputs.get(i).pushToNeighbour(voltage, share);
+            if (moved > 0) {
+                acceptedAmperage += Math.max(1L, moved / Math.max(1L, voltage));
+            }
         }
-        if (accepted > 0) {
-            this.deductEnergyCost(accepted);
+
+        if (acceptedAmperage <= 0) {
+            return 0;
         }
-        return accepted;
+        // Report the amperage that actually entered the tunnel (before the loss) so GT's energy net
+        // keeps offering the same packet on the next tick.
+        long consumedAmperage = Math.min(amperage, acceptedAmperage);
+        this.deductEnergyCost(consumedAmperage * voltage);
+        return consumedAmperage;
     }
 
     long removeEnergy(long amount) {
-        if (amount <= 0) {
+        if (amount <= 0 || this.isInputTunnel()) {
             return 0;
         }
-        if (this.isInputTunnel()) {
-            return 0;
-        }
-        return this.pushToNeighbour(amount, 32L);
+        return this.pushToNeighbour(amount, 1L);
     }
 
-    private long pushToNeighbour(long amount, long voltage) {
+    /**
+     * Offers one GT packet to the machine in front of this tunnel and answers with the EU it took.
+     */
+    private long pushToNeighbour(long voltage, long amperage) {
         var guard = this.getAdjacentCapability();
         try {
             Object target = guard.get();
             if (target == null) {
                 return 0;
             }
-            Method accept = ENERGY_CONTAINER_CLASS.getMethod("acceptEnergyFromNetwork",
-                net.minecraft.util.EnumFacing.class, long.class, long.class);
             net.minecraft.util.EnumFacing side = this.getSide();
             if (side == null) {
                 return 0;
             }
-            Object result = accept.invoke(target, side.getOpposite(), amount, voltage);
-            return result instanceof Long value ? value : 0L;
+            Method accept = ENERGY_CONTAINER_CLASS.getMethod("acceptEnergyFromNetwork",
+                net.minecraft.util.EnumFacing.class, long.class, long.class);
+            Object result = accept.invoke(target, side.getOpposite(), voltage, amperage);
+            return result instanceof Long value ? value * Math.max(1L, voltage) / Math.max(1L, voltage) : 0L;
         } catch (ReflectiveOperationException ignored) {
             return 0;
         } finally {
             guard.close();
         }
     }
-
     long getNetworkCapacity() {
         long total = 0;
         for (GteuP2PTunnelPart output : this.getOutputs()) {
