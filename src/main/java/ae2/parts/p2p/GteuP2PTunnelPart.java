@@ -255,28 +255,71 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
 
     /**
      * Offers one GT packet to the machine in front of this tunnel and answers with the EU it took.
+     * <p>
+     * The container is looked up on the neighbouring tile and, when the tile is a GregTech
+     * {@code MetaTileEntityHolder}, on the meta tile entity behind it as well: cables, energy hatches,
+     * dynamo hatches, multiblock parts and ordinary single-block machines all expose
+     * {@code GregtechCapabilities.CAPABILITY_ENERGY_CONTAINER}, just on different objects.
      */
     private long pushToNeighbour(long voltage, long amperage) {
-        var guard = this.getAdjacentCapability();
+        if (!isAvailable() || voltage <= 0 || amperage <= 0) {
+            return 0;
+        }
+        net.minecraft.util.EnumFacing side = this.getSide();
+        if (side == null) {
+            return 0;
+        }
+        net.minecraft.util.EnumFacing facing = side.getOpposite();
+        net.minecraft.world.World world = this.getLevel();
+        net.minecraft.tileentity.TileEntity host = this.getTileEntity();
+        if (world == null || host == null) {
+            return 0;
+        }
+        net.minecraft.util.math.BlockPos pos = host.getPos();
+
+        Object container = findContainer(world.getTileEntity(pos.offset(side)), facing);
+        if (container == null) {
+            return 0;
+        }
         try {
-            Object target = guard.get();
-            if (target == null) {
-                return 0;
-            }
-            net.minecraft.util.EnumFacing side = this.getSide();
-            if (side == null) {
-                return 0;
-            }
             Method accept = ENERGY_CONTAINER_CLASS.getMethod("acceptEnergyFromNetwork",
                 net.minecraft.util.EnumFacing.class, long.class, long.class);
-            Object result = accept.invoke(target, side.getOpposite(), voltage, amperage);
-            return result instanceof Long value ? value * Math.max(1L, voltage) / Math.max(1L, voltage) : 0L;
+            Object result = accept.invoke(container, facing, voltage, amperage);
+            if (!(result instanceof Long accepted)) {
+                return 0;
+            }
+            // acceptEnergyFromNetwork answers in amperes, so turn it back into EU.
+            return Math.max(0L, accepted) * Math.max(1L, voltage);
         } catch (ReflectiveOperationException ignored) {
             return 0;
-        } finally {
-            guard.close();
         }
     }
+
+    /** Finds a GregTech energy container on the tile itself or on its meta tile entity. */
+    private static Object findContainer(net.minecraft.tileentity.TileEntity tile,
+                                        net.minecraft.util.EnumFacing facing) {
+        if (tile == null) {
+            return null;
+        }
+        Object direct = tile.getCapability(ENERGY_CAPABILITY, facing);
+        if (direct == null) {
+            direct = tile.getCapability(ENERGY_CAPABILITY, null);
+        }
+        if (direct != null) {
+            return direct;
+        }
+        try {
+            Method getter = tile.getClass().getMethod("getMetaTileEntity");
+            Object machine = getter.invoke(tile);
+            if (machine != null && ENERGY_CONTAINER_CLASS.isInstance(machine)) {
+                return machine;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Not a GregTech holder tile.
+        }
+        return null;
+    }
+
     long getNetworkCapacity() {
         long total = 0;
         for (GteuP2PTunnelPart output : this.getOutputs()) {
