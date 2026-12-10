@@ -85,6 +85,14 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         return ENERGY_CAPABILITY != null && ENERGY_CONTAINER_CLASS != null;
     }
 
+    /**
+     * The GregTech energy capability this part answers on, so the part capability registry can expose
+     * it on the cable bus. Supergiant has no compile-time GregTech dependency, hence the reflection.
+     */
+    public static Capability<Object> energyCapability() {
+        return ENERGY_CAPABILITY;
+    }
+
     @PartModels
     public static java.util.List<IPartModel> getModels() {
         return MODELS.getModels();
@@ -200,9 +208,9 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         }
     }
 
-    /** True when this tunnel feeds the network (no input tunnel above it). */
+    /** True when this tunnel feeds the network (an input tunnel is the one that is not an output). */
     private boolean isInputTunnel() {
-        return this.getInput() == null;
+        return !this.isOutput();
     }
 
     long acceptEnergy(long voltage, long amperage) {
@@ -219,8 +227,15 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0;
         }
 
-        // Fixed 5% loss on everything the tunnel carries: the outputs receive 95% of the input packet.
-        long transferableAmperage = Math.max(1L, (long) Math.floor(amperage * TRANSFER_EFFICIENCY));
+        // Fixed 5% loss on the energy itself. Rounding amperes down would keep only 3 of 4 amperes
+        // (a 25% loss) and nothing at all from a single one, so the loss is taken in EU and only then
+        // converted back into whole amperes for the receiving machine.
+        long packetEu = Math.max(1L, voltage * amperage);
+        long keptEu = Math.max(1L, (long) Math.floor(packetEu * TRANSFER_EFFICIENCY));
+        long transferableAmperage = Math.max(1L, keptEu / Math.max(1L, voltage));
+        if (transferableAmperage <= 0) {
+            transferableAmperage = 1L;
+        }
         long perOutput = transferableAmperage / outputs.size();
         long overflow = transferableAmperage % outputs.size();
 

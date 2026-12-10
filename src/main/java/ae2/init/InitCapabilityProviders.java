@@ -12,6 +12,7 @@ import ae2.parts.misc.InterfacePart;
 import ae2.parts.networking.EnergyAcceptorPart;
 import ae2.parts.p2p.FEP2PTunnelPart;
 import ae2.parts.p2p.FluidP2PTunnelPart;
+import ae2.parts.p2p.GteuP2PTunnelPart;
 import ae2.parts.p2p.ItemP2PTunnelPart;
 import ae2.parts.p2p.PatternProviderP2PTunnelPart;
 import ae2.tile.networking.TileCableBus;
@@ -56,6 +57,12 @@ public final class InitCapabilityProviders {
         partEvent.register(CapabilityEnergy.ENERGY,
             (part, side) -> ignoreSide(side, part.getExposedApi()),
             FEP2PTunnelPart.class);
+        // GregTech asks the cable bus for its energy capability, so the EU tunnel has to answer there.
+        if (GteuP2PTunnelPart.isAvailable()) {
+            partEvent.register(GteuP2PTunnelPart.energyCapability(),
+                (part, side) -> ignoreSide(side, part.getExposedApi()),
+                GteuP2PTunnelPart.class);
+        }
         partEvent.register(CapabilityEnergy.ENERGY,
             (part, side) -> ignoreSide(side, part.getEnergyStorage()),
             EnergyAcceptorPart.class);
