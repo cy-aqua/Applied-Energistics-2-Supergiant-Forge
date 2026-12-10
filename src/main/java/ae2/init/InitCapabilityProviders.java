@@ -57,12 +57,9 @@ public final class InitCapabilityProviders {
         partEvent.register(CapabilityEnergy.ENERGY,
             (part, side) -> ignoreSide(side, part.getExposedApi()),
             FEP2PTunnelPart.class);
-        // GregTech asks the cable bus for its energy capability, so the EU tunnel has to answer there.
-        if (GteuP2PTunnelPart.isAvailable()) {
-            partEvent.register(GteuP2PTunnelPart.energyCapability(),
-                (part, side) -> ignoreSide(side, part.getExposedApi()),
-                GteuP2PTunnelPart.class);
-        }
+        // GregTech injects its capability later than this bootstrap runs, so the registration is
+        // deferred to a registrar that retries until the capability resolves.
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(new ae2.parts.p2p.GteuP2PCapabilityRegistrar());
         partEvent.register(CapabilityEnergy.ENERGY,
             (part, side) -> ignoreSide(side, part.getEnergyStorage()),
             EnergyAcceptorPart.class);

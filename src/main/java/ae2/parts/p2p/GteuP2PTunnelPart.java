@@ -46,8 +46,12 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     private static final String CAPABILITY_FIELD = "CAPABILITY_ENERGY_CONTAINER";
     /** GregTech moves EU as voltage * amperage, and the tunnel keeps 5% of what it carries. */
     private static final double TRANSFER_EFFICIENCY = 0.95;
+    private static final long MAX_PENDING_PACKETS = 8L;
     private static final long DEFAULT_VOLTAGE = 8192L;
     private static final long DEFAULT_AMPERAGE = 4L;
+
+    /** EU carried over between ticks so the 5% loss can be taken on the energy, not on whole amperes. */
+    private long pendingEu;
 
     private static final Class<?> ENERGY_CONTAINER_CLASS;
     private static final Capability<Object> ENERGY_CAPABILITY;
@@ -75,14 +79,40 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     }
 
     public GteuP2PTunnelPart(IPartItem<?> partItem) {
-        super(partItem, ENERGY_CAPABILITY);
+        super(partItem, resolveEnergyCapability());
         this.inputHandler = createHandler(true);
         this.outputHandler = createHandler(false);
         this.emptyHandler = createEmptyHandler();
     }
 
     public static boolean isAvailable() {
-        return ENERGY_CAPABILITY != null && ENERGY_CONTAINER_CLASS != null;
+        return resolveEnergyCapability() != null;
+    }
+
+    /**
+     * Resolves GregTech's energy capability on demand.
+     * <p>
+     * Forge fills {@code GregtechCapabilities.CAPABILITY_ENERGY_CONTAINER} when GregTech handles its
+     * capability injection, which can happen after this class is first initialised; a value cached in
+     * the static initializer would then stay null for the whole session and the cable bus would keep
+     * answering null to GregTech.
+     */
+    public static Capability<Object> resolveEnergyCapability() {
+        if (ENERGY_CAPABILITY != null) {
+            return ENERGY_CAPABILITY;
+        }
+        try {
+            Class<?> capabilities = Class.forName(GT_CAPABILITIES);
+            Object value = capabilities.getField(CAPABILITY_FIELD).get(null);
+            if (value instanceof Capability<?> capability) {
+                @SuppressWarnings("unchecked")
+                Capability<Object> typed = (Capability<Object>) capability;
+                return typed;
+            }
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            // GregTech is not installed, or its capabilities are not ready yet.
+        }
+        return null;
     }
 
     /**
@@ -227,38 +257,28 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0;
         }
 
-        // Fixed 5% loss on the energy itself. Rounding amperes down would keep only 3 of 4 amperes
-        // (a 25% loss) and nothing at all from a single one, so the loss is taken in EU and only then
-        // converted back into whole amperes for the receiving machine.
-        long packetEu = Math.max(1L, voltage * amperage);
-        long keptEu = Math.max(1L, (long) Math.floor(packetEu * TRANSFER_EFFICIENCY));
-        long transferableAmperage = Math.max(1L, keptEu / Math.max(1L, voltage));
-        if (transferableAmperage <= 0) {
-            transferableAmperage = 1L;
-        }
-        long perOutput = transferableAmperage / outputs.size();
-        long overflow = transferableAmperage % outputs.size();
+        // GregTech moves EU in voltage x amperage packets and a machine only takes whole amperes at the
+        // voltage it is fed, so a flat 5% taken per packet would either be lost entirely (486 of 512 EU
+        // is not one whole ampere) or swallowed by rounding up. The loss is kept as a remainder instead:
+        // 95% of every arriving packet is accumulated and forwarded as whole ampere packets, so the
+        // average carried energy is exactly 95% of the input.
+        long packetEu = GteuP2PTunnelMath.packetEnergy(voltage, amperage);
+        long keptEu = GteuP2PTunnelMath.keptEnergy(packetEu);
+        this.pendingEu = GteuP2PTunnelMath.accumulate(this.pendingEu, keptEu, voltage, MAX_PENDING_PACKETS);
 
-        long acceptedAmperage = 0;
-        for (int i = 0; i < outputs.size(); i++) {
-            long share = perOutput + (i == 0 ? overflow : 0);
-            if (share <= 0) {
-                continue;
+        long movedEu = 0;
+        while (this.pendingEu >= voltage) {
+            long movedThisRound = 0;
+            for (GteuP2PTunnelPart output : outputs) {
+                movedThisRound += output.pushToNeighbour(voltage, 1L);
             }
-            long moved = outputs.get(i).pushToNeighbour(voltage, share);
-            if (moved > 0) {
-                acceptedAmperage += Math.max(1L, moved / Math.max(1L, voltage));
+            if (movedThisRound <= 0) {
+                break;
             }
+            this.pendingEu -= voltage;
+            movedEu += movedThisRound;
         }
-
-        if (acceptedAmperage <= 0) {
-            return 0;
-        }
-        // Report the amperage that actually entered the tunnel (before the loss) so GT's energy net
-        // keeps offering the same packet on the next tick.
-        long consumedAmperage = Math.min(amperage, acceptedAmperage);
-        this.deductEnergyCost(consumedAmperage * voltage);
-        return consumedAmperage;
+        return Math.min(movedEu, packetEu);
     }
 
     long removeEnergy(long amount) {
@@ -269,7 +289,7 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     }
 
     /**
-     * Offers one GT packet to the machine in front of this tunnel and answers with the EU it took.
+     * Offers one GregTech packet to the machine in front of this tunnel and answers with the EU it took.
      * <p>
      * The container is looked up on the neighbouring tile and, when the tile is a GregTech
      * {@code MetaTileEntityHolder}, on the meta tile entity behind it as well: cables, energy hatches,
@@ -277,7 +297,7 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
      * {@code GregtechCapabilities.CAPABILITY_ENERGY_CONTAINER}, just on different objects.
      */
     private long pushToNeighbour(long voltage, long amperage) {
-        if (!isAvailable() || voltage <= 0 || amperage <= 0) {
+        if (voltage <= 0 || amperage <= 0) {
             return 0;
         }
         net.minecraft.util.EnumFacing side = this.getSide();
@@ -290,21 +310,17 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         if (world == null || host == null) {
             return 0;
         }
-        net.minecraft.util.math.BlockPos pos = host.getPos();
 
-        Object container = findContainer(world.getTileEntity(pos.offset(side)), facing);
+        Object container = findContainer(world.getTileEntity(host.getPos().offset(side)), facing);
         if (container == null) {
             return 0;
         }
         try {
-            Method accept = ENERGY_CONTAINER_CLASS.getMethod("acceptEnergyFromNetwork",
+            Method accept = container.getClass().getMethod("acceptEnergyFromNetwork",
                 net.minecraft.util.EnumFacing.class, long.class, long.class);
             Object result = accept.invoke(container, facing, voltage, amperage);
-            if (!(result instanceof Long accepted)) {
-                return 0;
-            }
-            // acceptEnergyFromNetwork answers in amperes, so turn it back into EU.
-            return Math.max(0L, accepted) * Math.max(1L, voltage);
+            // GregTech answers with the energy it accepted, in EU.
+            return result instanceof Long accepted ? Math.max(0L, accepted) : 0L;
         } catch (ReflectiveOperationException ignored) {
             return 0;
         }
@@ -316,9 +332,13 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         if (tile == null) {
             return null;
         }
-        Object direct = tile.getCapability(ENERGY_CAPABILITY, facing);
+        Capability<Object> capability = resolveEnergyCapability();
+        if (capability == null) {
+            return null;
+        }
+        Object direct = tile.getCapability(capability, facing);
         if (direct == null) {
-            direct = tile.getCapability(ENERGY_CAPABILITY, null);
+            direct = tile.getCapability(capability, null);
         }
         if (direct != null) {
             return direct;
@@ -326,7 +346,7 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         try {
             Method getter = tile.getClass().getMethod("getMetaTileEntity");
             Object machine = getter.invoke(tile);
-            if (machine != null && ENERGY_CONTAINER_CLASS.isInstance(machine)) {
+            if (machine != null) {
                 return machine;
             }
         } catch (ReflectiveOperationException | RuntimeException ignored) {
@@ -334,7 +354,6 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         }
         return null;
     }
-
     long getNetworkCapacity() {
         long total = 0;
         for (GteuP2PTunnelPart output : this.getOutputs()) {
