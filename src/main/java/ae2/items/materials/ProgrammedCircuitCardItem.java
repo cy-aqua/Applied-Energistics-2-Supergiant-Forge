@@ -30,7 +30,9 @@ import java.util.List;
 public class ProgrammedCircuitCardItem extends AEBaseItem {
 
     public static final String NBT_CIRCUIT = "programmed_circuit";
-    public static final int MIN_CIRCUIT = 0;
+    /** GregTech uses -1 for "no circuit configured". */
+    public static final int NO_CIRCUIT = -1;
+    public static final int MIN_CIRCUIT = NO_CIRCUIT;
     public static final int MAX_CIRCUIT = 32;
 
     public ProgrammedCircuitCardItem() {
