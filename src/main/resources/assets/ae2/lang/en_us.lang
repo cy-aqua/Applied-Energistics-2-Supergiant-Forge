@@ -2366,6 +2366,3 @@ gui.ae2.Starmap.cannot_copy=This pattern cannot be copied.
 gui.ae2.Starmap.no_copy_material=Missing the material required to copy this pattern.
 
 gui.ae2.starmap.controls.loadingSearch=Loading search data...
-
-item.ae2.programmed_circuit_card.name=Programmed Circuit Card
-item.ae2.programmed_circuit_card.circuit=Circuit: %s

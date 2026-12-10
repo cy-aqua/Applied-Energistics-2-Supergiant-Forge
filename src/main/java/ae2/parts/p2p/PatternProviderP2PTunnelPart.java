@@ -279,20 +279,6 @@ public class PatternProviderP2PTunnelPart extends P2PTunnelPart<PatternProviderP
     public boolean pushPattern(IPatternDetails patternDetails, KeyCounter[] inputs, int multiplier,
                                EnumFacing ejectionDirection) {
         PatternProviderLogic source = findAdjacentPatternProviderLogic();
-        if (source != null) {
-            // Remember the circuit of the provider behind this tunnel so the output side hands it on.
-            int circuit = source.getProgrammedCircuit();
-            if (circuit != ae2.items.materials.ProgrammedCircuitCardItem.NO_CIRCUIT) {
-                ProgrammedCircuitSharing.set(this.getFrequency(), circuit);
-                for (PatternProviderP2PTunnelPart output : this.getOutputsInAttemptOrder()) {
-                    TargetSide target = output.getTargetSide();
-                    if (target != null && output.getLevel() != null) {
-                        ae2.util.ProgrammedCircuitHelper.apply(
-                            output.getLevel().getTileEntity(target.pos()), circuit);
-                    }
-                }
-            }
-        }
         return source != null && source.pushPatternThroughP2P(this, patternDetails, inputs, multiplier);
     }
 

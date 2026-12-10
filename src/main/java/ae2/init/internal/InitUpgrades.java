@@ -44,8 +44,6 @@ public final class InitUpgrades {
         Upgrades.add(AEItems.INVERTER_CARD.item(), AEItems.VIEW_CELL.item(), 1);
 
         Upgrades.add(AEItems.CRAFTING_CARD.item(), AEParts.INTERFACE.item(), 1, interfaceGroup);
-        Upgrades.add(AEItems.PROGRAMMED_CIRCUIT_CARD.item(), AEParts.PATTERN_PROVIDER.item(), 1);
-        Upgrades.add(AEItems.PROGRAMMED_CIRCUIT_CARD.item(), AEBlocks.PATTERN_PROVIDER.item(), 1);
         Upgrades.add(AEItems.CRAFTING_CARD.item(), AEBlocks.INTERFACE.item(), 1, interfaceGroup);
         Upgrades.add(AEItems.FUZZY_CARD.item(), AEParts.INTERFACE.item(), 1, interfaceGroup);
         Upgrades.add(AEItems.FUZZY_CARD.item(), AEBlocks.INTERFACE.item(), 1, interfaceGroup);

@@ -35,7 +35,6 @@ import ae2.debug.EraserItem;
 import ae2.debug.MeteoritePlacerItem;
 import ae2.debug.ReplicatorCardItem;
 import ae2.items.materials.EnergyCardItem;
-import ae2.items.materials.ProgrammedCircuitCardItem;
 import ae2.items.materials.MaterialItem;
 import ae2.items.materials.NamePressItem;
 import ae2.items.materials.QuantumEntangledSingularityItem;
@@ -217,8 +216,6 @@ public final class AEItems {
         AEItemIds.CONCURRENT_PROCESSOR, new MaterialItem());
     public static final ItemDefinition<MaterialItem> BASIC_CARD = new ItemDefinition<>(AEItemIds.BASIC_CARD,
         new MaterialItem());
-    public static final ItemDefinition<ProgrammedCircuitCardItem> PROGRAMMED_CIRCUIT_CARD = new ItemDefinition<>(
-        AEItemIds.PROGRAMMED_CIRCUIT_CARD, new ProgrammedCircuitCardItem());
     public static final ItemDefinition<Item> REDSTONE_CARD = new ItemDefinition<>(AEItemIds.REDSTONE_CARD,
         Upgrades.createUpgradeCardItem());
     public static final ItemDefinition<Item> CAPACITY_CARD = new ItemDefinition<>(AEItemIds.CAPACITY_CARD,

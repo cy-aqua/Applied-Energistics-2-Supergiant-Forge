@@ -479,78 +479,8 @@ public class PatternProviderLogic implements InternalInventoryHost, ICraftingPro
         list.subList(0, this.roundRobinIndex).clear();
     }
 
-    /**
-     * Writes the programmed circuit of an installed circuit card to every GregTech machine next to the
-     * provider before a pattern is pushed. The provider that the pattern-provider P2P tunnel forwards
-     * to runs the same code, which is how the card reaches the downstream machine.
-     */
-    /** @return the circuit configured on an installed card, or {@code NO_CIRCUIT}. */
-    public int getProgrammedCircuit() {
-        if (this.upgrades == null) {
-            return ae2.items.materials.ProgrammedCircuitCardItem.NO_CIRCUIT;
-        }
-        for (int slot = 0; slot < this.upgrades.size(); slot++) {
-            ItemStack candidate = this.upgrades.getStackInSlot(slot);
-            if (!candidate.isEmpty()
-                && candidate.getItem() instanceof ae2.items.materials.ProgrammedCircuitCardItem) {
-                return ae2.items.materials.ProgrammedCircuitCardItem.getCircuit(candidate);
-            }
-        }
-        return ae2.items.materials.ProgrammedCircuitCardItem.NO_CIRCUIT;
-    }
-    private void applyProgrammedCircuit() {
-        if (this.upgrades == null || this.host == null) {
-            return;
-        }
-        ItemStack card = ItemStack.EMPTY;
-        for (int slot = 0; slot < this.upgrades.size(); slot++) {
-            ItemStack candidate = this.upgrades.getStackInSlot(slot);
-            if (!candidate.isEmpty()
-                && candidate.getItem() instanceof ae2.items.materials.ProgrammedCircuitCardItem) {
-                card = candidate;
-                break;
-            }
-        }
-        if (card.isEmpty()) {
-            return;
-        }
-        net.minecraft.tileentity.TileEntity tile = this.host.getTileEntity();
-        if (tile == null || tile.getWorld() == null) {
-            return;
-        }
-        net.minecraft.util.EnumFacing facing = null;
-        if (this.host instanceof ae2.parts.crafting.PatternProviderPart part && part.getSide() != null) {
-            facing = part.getSide();
-        }
-        int circuit = ae2.items.materials.ProgrammedCircuitCardItem.getCircuit(card);
-        ae2.util.ProgrammedCircuitHelper.applyToNeighbours(tile.getWorld(), tile.getPos(), facing, circuit);
-        // The value follows the push through a pattern-provider P2P tunnel: a provider without its own
-        // card still hands this circuit to the machine behind it.
-        ae2.util.ProgrammedCircuitHelper.publish(circuit);
-    }
-
-    /** Applies a circuit published by an upstream provider that pushed through a P2P tunnel. */
-    private void applyPublishedCircuit() {
-        int published = ae2.util.ProgrammedCircuitHelper.takePublished();
-        if (published == ae2.items.materials.ProgrammedCircuitCardItem.NO_CIRCUIT || this.host == null) {
-            return;
-        }
-        net.minecraft.tileentity.TileEntity tile = this.host.getTileEntity();
-        if (tile == null || tile.getWorld() == null) {
-            return;
-        }
-        net.minecraft.util.EnumFacing facing = null;
-        if (this.host instanceof ae2.parts.crafting.PatternProviderPart part && part.getSide() != null) {
-            facing = part.getSide();
-        }
-        ae2.util.ProgrammedCircuitHelper.applyToNeighbours(tile.getWorld(), tile.getPos(), facing, published);
-    }
-
     @Override
     public boolean pushPattern(IPatternDetails patternDetails, KeyCounter[] inputHolder, int multiplier) {
-        this.applyProgrammedCircuit();
-        this.applyPublishedCircuit();
-
         var basePatternDetails = PseudoPatternDetails.unwrap(patternDetails);
         if (!this.pendingSendList.isEmpty() || !this.mainNode.isActive() || !this.patterns.contains(basePatternDetails)) {
             return false;
