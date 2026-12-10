@@ -508,12 +508,34 @@ public class PatternProviderLogic implements InternalInventoryHost, ICraftingPro
         if (this.host instanceof ae2.parts.crafting.PatternProviderPart part && part.getSide() != null) {
             facing = part.getSide();
         }
-        ae2.util.ProgrammedCircuitHelper.applyToNeighbours(tile.getWorld(), tile.getPos(), facing, card);
+        int circuit = ae2.items.materials.ProgrammedCircuitCardItem.getCircuit(card);
+        ae2.util.ProgrammedCircuitHelper.applyToNeighbours(tile.getWorld(), tile.getPos(), facing, circuit);
+        // The value follows the push through a pattern-provider P2P tunnel: a provider without its own
+        // card still hands this circuit to the machine behind it.
+        ae2.util.ProgrammedCircuitHelper.publish(circuit);
+    }
+
+    /** Applies a circuit published by an upstream provider that pushed through a P2P tunnel. */
+    private void applyPublishedCircuit() {
+        int published = ae2.util.ProgrammedCircuitHelper.takePublished();
+        if (published == ae2.items.materials.ProgrammedCircuitCardItem.NO_CIRCUIT || this.host == null) {
+            return;
+        }
+        net.minecraft.tileentity.TileEntity tile = this.host.getTileEntity();
+        if (tile == null || tile.getWorld() == null) {
+            return;
+        }
+        net.minecraft.util.EnumFacing facing = null;
+        if (this.host instanceof ae2.parts.crafting.PatternProviderPart part && part.getSide() != null) {
+            facing = part.getSide();
+        }
+        ae2.util.ProgrammedCircuitHelper.applyToNeighbours(tile.getWorld(), tile.getPos(), facing, published);
     }
 
     @Override
     public boolean pushPattern(IPatternDetails patternDetails, KeyCounter[] inputHolder, int multiplier) {
         this.applyProgrammedCircuit();
+        this.applyPublishedCircuit();
 
         var basePatternDetails = PseudoPatternDetails.unwrap(patternDetails);
         if (!this.pendingSendList.isEmpty() || !this.mainNode.isActive() || !this.patterns.contains(basePatternDetails)) {
