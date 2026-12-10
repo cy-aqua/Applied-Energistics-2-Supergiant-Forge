@@ -484,6 +484,20 @@ public class PatternProviderLogic implements InternalInventoryHost, ICraftingPro
      * provider before a pattern is pushed. The provider that the pattern-provider P2P tunnel forwards
      * to runs the same code, which is how the card reaches the downstream machine.
      */
+    /** @return the circuit configured on an installed card, or {@code NO_CIRCUIT}. */
+    public int getProgrammedCircuit() {
+        if (this.upgrades == null) {
+            return ae2.items.materials.ProgrammedCircuitCardItem.NO_CIRCUIT;
+        }
+        for (int slot = 0; slot < this.upgrades.size(); slot++) {
+            ItemStack candidate = this.upgrades.getStackInSlot(slot);
+            if (!candidate.isEmpty()
+                && candidate.getItem() instanceof ae2.items.materials.ProgrammedCircuitCardItem) {
+                return ae2.items.materials.ProgrammedCircuitCardItem.getCircuit(candidate);
+            }
+        }
+        return ae2.items.materials.ProgrammedCircuitCardItem.NO_CIRCUIT;
+    }
     private void applyProgrammedCircuit() {
         if (this.upgrades == null || this.host == null) {
             return;
