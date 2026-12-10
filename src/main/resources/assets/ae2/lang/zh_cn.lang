@@ -2366,3 +2366,6 @@ gui.ae2.Starmap.cannot_copy=此样板不支持复制。
 gui.ae2.Starmap.no_copy_material=复制材料不足。
 
 gui.ae2.starmap.controls.loadingSearch=正在加载搜索数据…
+
+item.ae2.programmed_circuit_card.name=编程电路卡
+item.ae2.programmed_circuit_card.circuit=电路: %s
