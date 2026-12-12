@@ -215,8 +215,11 @@ public final class AEParts {
         AEPartIds.FLUID_P2P_TUNNEL, FluidP2PTunnelPart.class, FluidP2PTunnelPart::new);
     public static final ItemDefinition<P2PPartItem<FEP2PTunnelPart>> FE_P2P_TUNNEL = createP2PPart(
         AEPartIds.FE_P2P_TUNNEL, FEP2PTunnelPart.class, FEP2PTunnelPart::new);
-    public static final ItemDefinition<P2PPartItem<IC2P2PTunnelPart>> IC2_P2P_TUNNEL = createP2PPart(
-        AEPartIds.IC2_P2P_TUNNEL, IC2P2PTunnelPart.class, IC2P2PTunnelPart::new);
+    /** The IC2 tunnel only exists when IC2 does; without it there is no EU tunnel to attune. */
+    public static final ItemDefinition<P2PPartItem<IC2P2PTunnelPart>> IC2_P2P_TUNNEL =
+        net.minecraftforge.fml.common.Loader.isModLoaded("ic2")
+            ? createP2PPart(AEPartIds.IC2_P2P_TUNNEL, IC2P2PTunnelPart.class, IC2P2PTunnelPart::new)
+            : null;
     public static final ItemDefinition<P2PPartItem<LightP2PTunnelPart>> LIGHT_P2P_TUNNEL = createP2PPart(
         AEPartIds.LIGHT_P2P_TUNNEL, LightP2PTunnelPart.class, LightP2PTunnelPart::new);
     public static final ItemDefinition<P2PPartItem<PatternProviderP2PTunnelPart>> PATTERN_PROVIDER_P2P_TUNNEL = createP2PPart(
@@ -270,7 +273,7 @@ public final class AEParts {
         ITEM_P2P_TUNNEL,
         FLUID_P2P_TUNNEL,
         FE_P2P_TUNNEL,
-        IC2_P2P_TUNNEL,
+        IC2_P2P_TUNNEL, // null without IC2
         LIGHT_P2P_TUNNEL,
         GTEU_P2P_TUNNEL,
         PATTERN_PROVIDER_P2P_TUNNEL
