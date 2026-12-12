@@ -10,12 +10,15 @@ import net.minecraftforge.common.capabilities.Capability;
 
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Objects;
+import java.util.function.Supplier;
+
 /**
  * Utility class to resolve an API that is adjacent to a part.
  */
 public class PartAdjacentApi<T> {
     private final AEBasePart part;
-    private final Capability<T> capability;
+    private final Supplier<Capability<T>> capabilitySupplier;
     private final Runnable invalidationListener;
     private TileEntity lastAdjacentTileEntity;
     private boolean lastHadCapability;
@@ -27,8 +30,12 @@ public class PartAdjacentApi<T> {
     }
 
     public PartAdjacentApi(AEBasePart part, Capability<T> capability, Runnable invalidationListener) {
+        this(part, () -> capability, invalidationListener);
+    }
+
+    public PartAdjacentApi(AEBasePart part, Supplier<Capability<T>> capabilitySupplier, Runnable invalidationListener) {
         this.part = part;
-        this.capability = capability;
+        this.capabilitySupplier = Objects.requireNonNull(capabilitySupplier, "capabilitySupplier");
         this.invalidationListener = invalidationListener;
     }
 
@@ -97,11 +104,16 @@ public class PartAdjacentApi<T> {
             return ResolvedAdjacent.empty();
         }
 
-        if (!adjacent.hasCapability(capability, side.getOpposite())) {
+        Capability<T> resolvedCapability = this.capabilitySupplier.get();
+        if (resolvedCapability == null) {
+            return ResolvedAdjacent.empty();
+        }
+
+        if (!adjacent.hasCapability(resolvedCapability, side.getOpposite())) {
             return new ResolvedAdjacent<>(adjacent, null);
         }
 
-        T resolved = adjacent.getCapability(capability, side.getOpposite());
+        T resolved = adjacent.getCapability(resolvedCapability, side.getOpposite());
         if (resolved == null) {
             invalidationListener.run();
         }

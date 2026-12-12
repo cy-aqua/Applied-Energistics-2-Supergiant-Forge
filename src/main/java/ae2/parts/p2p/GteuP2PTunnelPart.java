@@ -18,21 +18,28 @@
 
 package ae2.parts.p2p;
 
+import ae2.api.networking.IGridNodeListener;
 import ae2.api.parts.IPartItem;
 import ae2.api.parts.IPartModel;
 import ae2.core.AELog;
 import ae2.core.AppEng;
 import ae2.items.parts.PartModels;
+import ae2.parts.CableBusContainer;
+import ae2.util.Platform;
+import net.minecraft.block.state.IBlockState;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.EnumFacing;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 import net.minecraftforge.common.capabilities.Capability;
+import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
@@ -71,19 +78,13 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     /** Guards against a tunnel feeding back into itself while allowing unrelated tunnels on the same thread. */
     private static final ThreadLocal<Set<GteuP2PTunnelPart>> ACTIVE_TUNNELS = ThreadLocal
         .withInitial(() -> Collections.newSetFromMap(new IdentityHashMap<>()));
+    /** Prevents re-entrant comparator update loops when neighbouring cable buses or GT pipes react. */
+    private static final ThreadLocal<Set<WorldPosKey>> ACTIVE_COMPARATOR_UPDATES = ThreadLocal
+        .withInitial(HashSet::new);
     private static final AtomicBoolean LOGGED_REFLECTION_FAILURE = new AtomicBoolean(false);
 
-    private static volatile Class<?> cachedContainerClass;
+    private static volatile ContainerApi cachedContainerApi;
     private static volatile Capability<Object> cachedCapability;
-    private static volatile Method acceptEnergyMethod;
-    private static volatile Method inputsEnergyMethod;
-    private static volatile Method energyCanBeInsertedMethod;
-    private static volatile Method energyCapacityMethod;
-    private static volatile Method energyStoredMethod;
-    private static volatile Method inputVoltageMethod;
-    private static volatile Method inputAmperageMethod;
-    private static volatile Method outputVoltageMethod;
-    private static volatile Method outputAmperageMethod;
 
     private static final P2PModels MODELS = new P2PModels(AppEng.makeId("part/p2p/p2p_tunnel_gteu"),
         AppEng.makeId("part/p2p_tunnel_energy"));
@@ -92,12 +93,12 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     private long lastDebugLogMs;
 
     static {
-        resolveEnergyContainerClass();
+        resolveContainerApi();
         resolveEnergyCapability();
     }
 
     public GteuP2PTunnelPart(IPartItem<?> partItem) {
-        super(partItem, resolveEnergyCapability());
+        super(partItem, GteuP2PTunnelPart::resolveEnergyCapability);
         this.inputHandler = createHandler(true);
         this.outputHandler = createHandler(false);
         this.emptyHandler = createEmptyHandler();
@@ -108,32 +109,138 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     }
 
     /**
+     * Caches public interface methods of {@code gregtech.api.capability.IEnergyContainer} (or a test
+     * equivalent) so calls never reflect on package-private machine subclasses.
+     */
+    static final class ContainerApi {
+        final Class<?> containerClass;
+        final Method acceptEnergy;
+        final Method inputsEnergy;
+        final Method energyCanBeInserted;
+        final Method energyCapacity;
+        final Method energyStored;
+        final Method inputVoltage;
+        final Method inputAmperage;
+        final Method outputVoltage;
+        final Method outputAmperage;
+
+        private ContainerApi(Class<?> containerClass,
+                             Method acceptEnergy,
+                             Method inputsEnergy,
+                             Method energyCanBeInserted,
+                             Method energyCapacity,
+                             Method energyStored,
+                             Method inputVoltage,
+                             Method inputAmperage,
+                             Method outputVoltage,
+                             Method outputAmperage) {
+            this.containerClass = containerClass;
+            this.acceptEnergy = acceptEnergy;
+            this.inputsEnergy = inputsEnergy;
+            this.energyCanBeInserted = energyCanBeInserted;
+            this.energyCapacity = energyCapacity;
+            this.energyStored = energyStored;
+            this.inputVoltage = inputVoltage;
+            this.inputAmperage = inputAmperage;
+            this.outputVoltage = outputVoltage;
+            this.outputAmperage = outputAmperage;
+        }
+
+        static ContainerApi fromInterface(Class<?> containerClass) throws NoSuchMethodException {
+            return new ContainerApi(
+                containerClass,
+                containerClass.getMethod("acceptEnergyFromNetwork", EnumFacing.class, long.class, long.class),
+                containerClass.getMethod("inputsEnergy", EnumFacing.class),
+                containerClass.getMethod("getEnergyCanBeInserted"),
+                containerClass.getMethod("getEnergyCapacity"),
+                containerClass.getMethod("getEnergyStored"),
+                containerClass.getMethod("getInputVoltage"),
+                containerClass.getMethod("getInputAmperage"),
+                containerClass.getMethod("getOutputVoltage"),
+                containerClass.getMethod("getOutputAmperage"));
+        }
+    }
+
+    private static final class WorldPosKey {
+        private final World world;
+        private final BlockPos pos;
+
+        private WorldPosKey(World world, BlockPos pos) {
+            this.world = world;
+            this.pos = pos;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof WorldPosKey that)) {
+                return false;
+            }
+            return this.world == that.world && this.pos.equals(that.pos);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * System.identityHashCode(this.world) + this.pos.hashCode();
+        }
+    }
+
+    /**
+     * Notifies adjacent GregTech pipes via {@link World#updateComparatorOutputLevel} so
+     * {@code BlockPipe.observedNeighborChange} triggers {@code PipeNet.onNeighbourUpdate} and
+     * clears stale {@code EnergyNet.NET_DATA} routing caches.
+     */
+    public static void notifyComparatorChange(@Nullable World world, @Nullable BlockPos pos) {
+        if (world == null || world.isRemote || pos == null || !world.isBlockLoaded(pos)
+            || CableBusContainer.isLoading()) {
+            return;
+        }
+        BlockPos immutablePos = pos.toImmutable();
+        WorldPosKey key = new WorldPosKey(world, immutablePos);
+        Set<WorldPosKey> active = ACTIVE_COMPARATOR_UPDATES.get();
+        if (!active.add(key)) {
+            return;
+        }
+        try {
+            IBlockState state = world.getBlockState(immutablePos);
+            if (state != null && state.getBlock() != null) {
+                world.updateComparatorOutputLevel(immutablePos, state.getBlock());
+            }
+        } finally {
+            active.remove(key);
+        }
+    }
+
+    /**
      * Resolves GregTech's {@code IEnergyContainer} interface and caches its public interface methods.
      * Invoking via the public interface avoids {@link IllegalAccessException} on package-private
      * implementations like {@code WorkableTieredMetaTileEntity$1}.
      */
-    static Class<?> resolveEnergyContainerClass() {
-        Class<?> containerClass = cachedContainerClass;
-        if (containerClass != null) {
-            return containerClass;
+    static ContainerApi resolveContainerApi() {
+        ContainerApi api = cachedContainerApi;
+        if (api != null) {
+            return api;
         }
         try {
-            containerClass = Class.forName(ENERGY_CONTAINER);
-            acceptEnergyMethod = containerClass.getMethod("acceptEnergyFromNetwork",
-                EnumFacing.class, long.class, long.class);
-            inputsEnergyMethod = containerClass.getMethod("inputsEnergy", EnumFacing.class);
-            energyCanBeInsertedMethod = containerClass.getMethod("getEnergyCanBeInserted");
-            energyCapacityMethod = containerClass.getMethod("getEnergyCapacity");
-            energyStoredMethod = containerClass.getMethod("getEnergyStored");
-            inputVoltageMethod = containerClass.getMethod("getInputVoltage");
-            inputAmperageMethod = containerClass.getMethod("getInputAmperage");
-            outputVoltageMethod = containerClass.getMethod("getOutputVoltage");
-            outputAmperageMethod = containerClass.getMethod("getOutputAmperage");
-            cachedContainerClass = containerClass;
-            return containerClass;
+            Class<?> containerClass = Class.forName(ENERGY_CONTAINER);
+            api = ContainerApi.fromInterface(containerClass);
+            cachedContainerApi = api;
+            return api;
         } catch (ReflectiveOperationException | LinkageError ignored) {
             return null;
         }
+    }
+
+    static Class<?> resolveEnergyContainerClass() {
+        ContainerApi api = resolveContainerApi();
+        return api != null ? api.containerClass : null;
+    }
+
+    /** Package-private seam for unit tests without GregTech on the test classpath. */
+    ContainerApi getContainerApi() {
+        return resolveContainerApi();
     }
 
     /**
@@ -200,14 +307,64 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         return this.inputHandler;
     }
 
+    @Override
+    protected void onMainNodeStateChanged(IGridNodeListener.State reason) {
+        super.onMainNodeStateChanged(reason);
+        this.notifyTunnelNeighbors();
+    }
+
+    @Override
+    public void onTunnelNetworkChange() {
+        this.notifyTunnelNeighbors();
+        if (this.getHost() != null) {
+            this.getHost().markForUpdate();
+        }
+    }
+
+    @Override
+    protected void forwardCapabilityInvalidation() {
+        super.forwardCapabilityInvalidation();
+        TileEntity self = this.getTileEntity();
+        if (self == null || self.getWorld() == null || self.getWorld().isRemote) {
+            return;
+        }
+        if (this.isOutput()) {
+            GteuP2PTunnelPart input = this.getInput();
+            if (input != null && input.getTileEntity() != null) {
+                notifyComparatorChange(input.getTileEntity().getWorld(), input.getTileEntity().getPos());
+            }
+        } else {
+            for (GteuP2PTunnelPart output : this.getOutputs()) {
+                if (output != null && output.getTileEntity() != null) {
+                    notifyComparatorChange(output.getTileEntity().getWorld(), output.getTileEntity().getPos());
+                }
+            }
+        }
+    }
+
+    private void notifyTunnelNeighbors() {
+        TileEntity host = this.getTileEntity();
+        if (host == null) {
+            return;
+        }
+        World world = host.getWorld();
+        BlockPos pos = host.getPos();
+        if (world == null || world.isRemote || pos == null || !world.isBlockLoaded(pos)
+            || CableBusContainer.isLoading()) {
+            return;
+        }
+        Platform.notifyBlocksOfNeighbors(world, pos);
+        notifyComparatorChange(world, pos);
+    }
+
     private Object createController() {
-        Class<?> containerClass = resolveEnergyContainerClass();
-        if (containerClass == null) {
+        ContainerApi api = this.getContainerApi();
+        if (api == null || api.containerClass == null) {
             return null;
         }
         InvocationHandler handler = new EnergyHandler(this);
-        return Proxy.newProxyInstance(containerClass.getClassLoader(),
-            new Class<?>[] { containerClass }, handler);
+        return Proxy.newProxyInstance(api.containerClass.getClassLoader(),
+            new Class<?>[] { api.containerClass }, handler);
     }
 
     private Object createHandler(boolean inputSide) {
@@ -237,6 +394,10 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
                     long voltage = args != null && args.length > 1 && args[1] instanceof Long value ? value : 0L;
                     long amperage = args != null && args.length > 2 && args[2] instanceof Long value ? value : 0L;
                     if (!this.part.matchesTunnelSide(side)) {
+                        if (DEBUG_LOGGING) {
+                            this.part.debugLog("acceptEnergy skip reason=sideMismatch freq="
+                                + this.part.getFrequency() + " expected=" + this.part.getSide() + " actual=" + side);
+                        }
                         return 0L;
                     }
                     return this.part.acceptEnergy(voltage, amperage);
@@ -325,17 +486,44 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     }
 
     long acceptEnergy(long voltage, long amperage) {
-        if (voltage <= 0L || amperage <= 0L || !this.isInputTunnel() || !this.isActive()) {
+        if (voltage <= 0L || amperage <= 0L) {
+            if (DEBUG_LOGGING) {
+                this.debugLog("acceptEnergy skip reason=nonPositivePacket freq=" + this.getFrequency()
+                    + " in=" + voltage + "Vx" + amperage + "A");
+            }
+            return 0L;
+        }
+        if (!this.isInputTunnel()) {
+            if (DEBUG_LOGGING) {
+                this.debugLog("acceptEnergy skip reason=notInput freq=" + this.getFrequency()
+                    + " in=" + voltage + "Vx" + amperage + "A");
+            }
+            return 0L;
+        }
+        if (!this.isActive()) {
+            if (DEBUG_LOGGING) {
+                this.debugLog("acceptEnergy skip reason=inactive freq=" + this.getFrequency()
+                    + " powered=" + this.isPowered() + " missingChannel=" + this.isMissingChannel()
+                    + " in=" + voltage + "Vx" + amperage + "A");
+            }
             return 0L;
         }
         // Break a chain that feeds back into this same tunnel while still allowing independent tunnels
         // (or chained distinct tunnels A -> B) to transfer on the same thread.
         if (!this.enterTransfer()) {
+            if (DEBUG_LOGGING) {
+                this.debugLog("acceptEnergy skip reason=reentrant freq=" + this.getFrequency()
+                    + " in=" + voltage + "Vx" + amperage + "A");
+            }
             return 0L;
         }
         try {
             List<GteuP2PTunnelPart> activeOutputs = this.collectActiveOutputs();
             if (activeOutputs.isEmpty()) {
+                if (DEBUG_LOGGING) {
+                    this.debugLog("acceptEnergy skip reason=noActiveOutputs freq=" + this.getFrequency()
+                        + " in=" + voltage + "Vx" + amperage + "A");
+                }
                 return 0L;
             }
 
@@ -402,22 +590,60 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
      * Offers a GregTech energy packet to the adjacent tile's {@code IEnergyContainer} and returns
      * the amperes it accepted.
      */
-    private long pushToNeighbour(long voltage, long amperage) {
+    long pushToNeighbour(long voltage, long amperage) {
         if (voltage <= 0L || amperage <= 0L) {
             return 0L;
         }
         EnumFacing side = this.getSide();
-        World world = this.getLevel();
-        TileEntity host = this.getTileEntity();
-        if (side == null || world == null || host == null) {
+        if (side == null) {
+            if (DEBUG_LOGGING) {
+                this.debugLog("pushToNeighbour skip reason=noSide freq=" + this.getFrequency());
+            }
             return 0L;
         }
         EnumFacing targetFace = side.getOpposite();
-        Object container = findContainer(world.getTileEntity(host.getPos().offset(side)), targetFace);
+        Object container = this.resolveAdjacentContainer(targetFace);
         if (container == null) {
+            if (DEBUG_LOGGING) {
+                TileEntity host = this.getTileEntity();
+                this.debugLog("pushToNeighbour skip reason=findContainerNull freq=" + this.getFrequency()
+                    + " side=" + side + " targetFace=" + targetFace
+                    + " targetPos=" + (host != null && host.getPos() != null ? host.getPos().offset(side) : "null"));
+            }
             return 0L;
         }
-        return invokeAcceptEnergy(container, targetFace, voltage, amperage);
+        ContainerApi api = this.getContainerApi();
+        if (api == null || !api.containerClass.isInstance(container)) {
+            if (DEBUG_LOGGING) {
+                this.debugLog("pushToNeighbour skip reason=invalidContainer freq=" + this.getFrequency()
+                    + " side=" + side + " targetFace=" + targetFace
+                    + " container=" + container.getClass().getName());
+            }
+            return 0L;
+        }
+        if (!acceptsEnergyInput(container, api.inputsEnergy, targetFace)) {
+            if (DEBUG_LOGGING) {
+                this.debugLog("pushToNeighbour skip reason=inputsEnergyFalse freq=" + this.getFrequency()
+                    + " side=" + side + " targetFace=" + targetFace
+                    + " container=" + container.getClass().getName());
+            }
+            return 0L;
+        }
+        return invokeAcceptEnergyOnly(container, api.acceptEnergy, targetFace, voltage, amperage);
+    }
+
+    /** Package-private seam so unit tests can provide an adjacent container without a Minecraft World. */
+    Object resolveAdjacentContainer(EnumFacing targetFace) {
+        EnumFacing side = this.getSide();
+        TileEntity host = this.getTileEntity();
+        if (side == null || host == null) {
+            return null;
+        }
+        World world = host.getWorld();
+        if (world == null || host.getPos() == null) {
+            return null;
+        }
+        return findContainer(world.getTileEntity(host.getPos().offset(side)), targetFace);
     }
 
     /**
@@ -428,13 +654,11 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         if (container == null || voltage <= 0L || amperage <= 0L) {
             return 0L;
         }
-        Class<?> containerClass = resolveEnergyContainerClass();
-        Method accept = acceptEnergyMethod;
-        Method inputs = inputsEnergyMethod;
-        if (containerClass == null || accept == null || !containerClass.isInstance(container)) {
+        ContainerApi api = resolveContainerApi();
+        if (api == null || api.acceptEnergy == null || !api.containerClass.isInstance(container)) {
             return 0L;
         }
-        return invokeAcceptEnergyWithMethods(container, inputs, accept, facing, voltage, amperage);
+        return invokeAcceptEnergyWithMethods(container, api.inputsEnergy, api.acceptEnergy, facing, voltage, amperage);
     }
 
     static long invokeAcceptEnergyWithMethods(Object container, Method inputsMethod, Method acceptMethod,
@@ -442,13 +666,37 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         if (container == null || acceptMethod == null || voltage <= 0L || amperage <= 0L) {
             return 0L;
         }
+        if (!acceptsEnergyInput(container, inputsMethod, facing)) {
+            return 0L;
+        }
+        return invokeAcceptEnergyOnly(container, acceptMethod, facing, voltage, amperage);
+    }
+
+    static boolean acceptsEnergyInput(Object container, Method inputsMethod, EnumFacing facing) {
+        if (container == null) {
+            return false;
+        }
+        if (inputsMethod == null) {
+            return true;
+        }
         try {
-            if (inputsMethod != null) {
-                Object acceptsSide = inputsMethod.invoke(container, facing);
-                if (acceptsSide instanceof Boolean flag && !flag) {
-                    return 0L;
-                }
+            Object acceptsSide = inputsMethod.invoke(container, facing);
+            return !(acceptsSide instanceof Boolean flag) || flag;
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            if (LOGGED_REFLECTION_FAILURE.compareAndSet(false, true) || DEBUG_LOGGING) {
+                AELog.warn(failure, "[GteuP2P] Failed to query inputsEnergy on container %s",
+                    container.getClass().getName());
             }
+            return false;
+        }
+    }
+
+    private static long invokeAcceptEnergyOnly(Object container, Method acceptMethod,
+                                               EnumFacing facing, long voltage, long amperage) {
+        if (container == null || acceptMethod == null || voltage <= 0L || amperage <= 0L) {
+            return 0L;
+        }
+        try {
             Object result = acceptMethod.invoke(container, facing, voltage, amperage);
             if (result instanceof Long accepted && accepted > 0L) {
                 return Math.min(accepted, amperage);
@@ -485,7 +733,8 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0L;
         }
         try {
-            return this.sumDownstreamLong(energyCanBeInsertedMethod, SAFE_REPORTED_ENERGY_CAP);
+            ContainerApi api = this.getContainerApi();
+            return api == null ? 0L : this.sumDownstreamLong(api, api.energyCanBeInserted, SAFE_REPORTED_ENERGY_CAP);
         } finally {
             this.exitTransfer();
         }
@@ -496,7 +745,8 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0L;
         }
         try {
-            return this.sumDownstreamLong(energyCapacityMethod, SAFE_REPORTED_ENERGY_CAP);
+            ContainerApi api = this.getContainerApi();
+            return api == null ? 0L : this.sumDownstreamLong(api, api.energyCapacity, SAFE_REPORTED_ENERGY_CAP);
         } finally {
             this.exitTransfer();
         }
@@ -507,7 +757,8 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0L;
         }
         try {
-            return this.sumDownstreamLong(energyStoredMethod, SAFE_REPORTED_ENERGY_CAP);
+            ContainerApi api = this.getContainerApi();
+            return api == null ? 0L : this.sumDownstreamLong(api, api.energyStored, SAFE_REPORTED_ENERGY_CAP);
         } finally {
             this.exitTransfer();
         }
@@ -522,10 +773,14 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0L;
         }
         try {
+            ContainerApi api = this.getContainerApi();
+            if (api == null) {
+                return 0L;
+            }
             long maxVoltage = 0L;
             for (GteuP2PTunnelPart output : this.collectActiveOutputs()) {
-                Object container = adjacentContainer(output);
-                long value = invokeLongMethod(container, inputVoltageMethod);
+                Object container = adjacentAcceptingContainer(output, api);
+                long value = invokeLongMethod(container, api.inputVoltage);
                 if (value > maxVoltage) {
                     maxVoltage = Math.min(value, MAX_VOLTAGE);
                 }
@@ -542,7 +797,8 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0L;
         }
         try {
-            return this.sumDownstreamLong(inputAmperageMethod, MAX_AMPERAGE);
+            ContainerApi api = this.getContainerApi();
+            return api == null ? 0L : this.sumDownstreamLong(api, api.inputAmperage, MAX_AMPERAGE);
         } finally {
             this.exitTransfer();
         }
@@ -557,10 +813,14 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0L;
         }
         try {
+            ContainerApi api = this.getContainerApi();
+            if (api == null) {
+                return 0L;
+            }
             long maxSourceVoltage = 0L;
             for (GteuP2PTunnelPart input : this.collectActiveInputs()) {
                 Object container = adjacentContainer(input);
-                long value = readSourceSpec(container, outputVoltageMethod, inputVoltageMethod);
+                long value = readSourceSpec(container, api.outputVoltage, api.inputVoltage);
                 if (value > maxSourceVoltage) {
                     maxSourceVoltage = Math.min(value, MAX_VOLTAGE);
                 }
@@ -577,10 +837,14 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return 0L;
         }
         try {
+            ContainerApi api = this.getContainerApi();
+            if (api == null) {
+                return 0L;
+            }
             long totalAmps = 0L;
             for (GteuP2PTunnelPart input : this.collectActiveInputs()) {
                 Object container = adjacentContainer(input);
-                long value = readSourceSpec(container, outputAmperageMethod, inputAmperageMethod);
+                long value = readSourceSpec(container, api.outputAmperage, api.inputAmperage);
                 if (value > 0L) {
                     if (value >= MAX_AMPERAGE - totalAmps) {
                         return MAX_AMPERAGE;
@@ -617,12 +881,29 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             return null;
         }
         EnumFacing side = part.getSide();
-        World world = part.getLevel();
-        TileEntity host = part.getTileEntity();
-        if (side == null || world == null || host == null) {
+        if (side == null) {
             return null;
         }
-        return findContainer(world.getTileEntity(host.getPos().offset(side)), side.getOpposite());
+        return part.resolveAdjacentContainer(side.getOpposite());
+    }
+
+    private static Object adjacentAcceptingContainer(GteuP2PTunnelPart output, ContainerApi api) {
+        if (output == null || api == null) {
+            return null;
+        }
+        EnumFacing side = output.getSide();
+        if (side == null) {
+            return null;
+        }
+        EnumFacing targetFace = side.getOpposite();
+        Object container = output.resolveAdjacentContainer(targetFace);
+        if (container == null || !api.containerClass.isInstance(container)) {
+            return null;
+        }
+        if (!acceptsEnergyInput(container, api.inputsEnergy, targetFace)) {
+            return null;
+        }
+        return container;
     }
 
     /**
@@ -649,13 +930,13 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         }
     }
 
-    private long sumDownstreamLong(Method metricMethod, long cap) {
-        if (metricMethod == null) {
+    private long sumDownstreamLong(ContainerApi api, Method metricMethod, long cap) {
+        if (api == null || metricMethod == null) {
             return 0L;
         }
         long total = 0L;
         for (GteuP2PTunnelPart output : this.collectActiveOutputs()) {
-            Object container = adjacentContainer(output);
+            Object container = adjacentAcceptingContainer(output, api);
             long amount = invokeLongMethod(container, metricMethod);
             if (amount > 0L) {
                 if (amount >= cap - total) {

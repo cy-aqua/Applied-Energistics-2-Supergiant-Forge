@@ -294,8 +294,9 @@ public class TileCableBus extends AEBaseTile implements IPartHost, IInWorldGridN
 
     @Override
     public void notifyNeighbors() {
-        if (this.world != null && this.world.isBlockLoaded(this.pos) && !CableBusContainer.isLoading()) {
+        if (this.world != null && !this.world.isRemote && this.world.isBlockLoaded(this.pos) && !CableBusContainer.isLoading()) {
             Platform.notifyBlocksOfNeighbors(this.world, this.pos);
+            ae2.parts.p2p.GteuP2PTunnelPart.notifyComparatorChange(this.world, this.pos);
         }
     }
 

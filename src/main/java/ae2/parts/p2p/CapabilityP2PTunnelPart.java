@@ -25,6 +25,8 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
 import net.minecraftforge.common.capabilities.Capability;
 
+import java.util.function.Supplier;
+
 /**
  * Base class for simple capability-based p2p tunnels.
  */
@@ -38,8 +40,12 @@ public abstract class CapabilityP2PTunnelPart<P extends CapabilityP2PTunnelPart<
     private int accessDepth = 0;
 
     public CapabilityP2PTunnelPart(IPartItem<?> partItem, Capability<T> capability) {
+        this(partItem, () -> capability);
+    }
+
+    protected CapabilityP2PTunnelPart(IPartItem<?> partItem, Supplier<Capability<T>> capabilitySupplier) {
         super(partItem);
-        this.adjacentCapability = new PartAdjacentApi<>(this, capability, this::forwardCapabilityInvalidation);
+        this.adjacentCapability = new PartAdjacentApi<>(this, capabilitySupplier, this::forwardCapabilityInvalidation);
     }
 
     @Override
