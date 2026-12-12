@@ -55,7 +55,7 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
 
     private static final Class<?> ENERGY_CONTAINER_CLASS;
     private static final Capability<Object> ENERGY_CAPABILITY;
-    private static final P2PModels MODELS = new P2PModels(AppEng.makeId("part/p2p/p2p_tunnel_eu"),
+    private static final P2PModels MODELS = new P2PModels(AppEng.makeId("part/p2p/p2p_tunnel_gteu"),
         AppEng.makeId("part/p2p_tunnel_energy"));
 
     static {

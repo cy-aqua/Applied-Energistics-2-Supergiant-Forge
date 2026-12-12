@@ -42,6 +42,8 @@ public final class InitP2PAttunements {
         P2PTunnelAttunement.registerAttunementTag(AEPartIds.FLUID_P2P_TUNNEL, true);
         P2PTunnelAttunement.registerAttunementTag(AEPartIds.ITEM_P2P_TUNNEL, true);
         P2PTunnelAttunement.registerAttunementTag(AEPartIds.IC2_P2P_TUNNEL, true);
+        // GregTech cables, energy and dynamo hatches all count as attunement for the EU tunnel.
+        P2PTunnelAttunement.registerAttunementTag(AEPartIds.GTEU_P2P_TUNNEL, true);
         P2PTunnelAttunement.registerAttunementTag(AEPartIds.LIGHT_P2P_TUNNEL);
         P2PTunnelAttunement.registerAttunementTag(AEPartIds.PATTERN_PROVIDER_P2P_TUNNEL, true);
         registerTagAttunementBridges();
