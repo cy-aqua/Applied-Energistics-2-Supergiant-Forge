@@ -88,6 +88,7 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.item.Item;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.event.RegistryEvent;
+import net.minecraftforge.fml.common.Loader;
 
 import java.util.List;
 import java.util.Map;
@@ -217,7 +218,7 @@ public final class AEParts {
         AEPartIds.FE_P2P_TUNNEL, FEP2PTunnelPart.class, FEP2PTunnelPart::new);
     /** The IC2 tunnel only exists when IC2 does; without it there is no EU tunnel to attune. */
     public static final ItemDefinition<P2PPartItem<IC2P2PTunnelPart>> IC2_P2P_TUNNEL =
-        net.minecraftforge.fml.common.Loader.isModLoaded("ic2")
+        isIc2Loaded()
             ? createP2PPart(AEPartIds.IC2_P2P_TUNNEL, IC2P2PTunnelPart.class, IC2P2PTunnelPart::new)
             : null;
     public static final ItemDefinition<P2PPartItem<LightP2PTunnelPart>> LIGHT_P2P_TUNNEL = createP2PPart(
@@ -228,7 +229,7 @@ public final class AEParts {
     public static final ItemDefinition<P2PPartItem<GteuP2PTunnelPart>> GTEU_P2P_TUNNEL = createP2PPart(
         AEPartIds.GTEU_P2P_TUNNEL, GteuP2PTunnelPart.class, GteuP2PTunnelPart::new);
 
-    private static final ItemDefinition<?>[] PARTS = {
+    private static final ItemDefinition<?>[] PARTS = nonNullParts(
         STORAGE_BUS,
         IMPORT_BUS,
         EXPORT_BUS,
@@ -277,10 +278,35 @@ public final class AEParts {
         LIGHT_P2P_TUNNEL,
         GTEU_P2P_TUNNEL,
         PATTERN_PROVIDER_P2P_TUNNEL
-    };
+    );
 
     private AEParts() {
         // Used to control in which order static constructors are called
+    }
+
+    private static boolean isIc2Loaded() {
+        try {
+            return Loader.isModLoaded("ic2");
+        } catch (RuntimeException | LinkageError ignored) {
+            return false;
+        }
+    }
+
+    static ItemDefinition<?>[] nonNullParts(ItemDefinition<?>... definitions) {
+        int count = 0;
+        for (ItemDefinition<?> definition : definitions) {
+            if (definition != null) {
+                count++;
+            }
+        }
+        ItemDefinition<?>[] result = new ItemDefinition<?>[count];
+        int index = 0;
+        for (ItemDefinition<?> definition : definitions) {
+            if (definition != null) {
+                result[index++] = definition;
+            }
+        }
+        return result;
     }
 
     public static void init() {
@@ -291,12 +317,21 @@ public final class AEParts {
     }
 
     public static void register(RegistryEvent.Register<Item> event) {
-        for (ItemDefinition<?> definition : PARTS) {
-            event.getRegistry().register(definition.item());
-        }
+        registerParts(event, PARTS);
         for (ColoredItemDefinition<?> definition : COLORED_PARTS) {
             for (AEColor color : AEColor.VALUES) {
-                event.getRegistry().register(definition.item(color));
+                Item item = definition.item(color);
+                if (item != null) {
+                    event.getRegistry().register(item);
+                }
+            }
+        }
+    }
+
+    static void registerParts(RegistryEvent.Register<Item> event, ItemDefinition<?>[] definitions) {
+        for (ItemDefinition<?> definition : definitions) {
+            if (definition != null && definition.item() != null) {
+                event.getRegistry().register(definition.item());
             }
         }
     }

@@ -65,6 +65,9 @@ public final class InitModelRegistration {
 
     private static void registerPartItems() {
         for (ItemDefinition<?> definition : AEParts.all()) {
+            if (definition == null) {
+                continue;
+            }
             Item item = definition.item();
             if (item != null) {
                 registerInventoryModel(item, definition.id());

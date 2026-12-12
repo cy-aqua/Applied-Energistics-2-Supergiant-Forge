@@ -69,6 +69,9 @@ public final class InitItemColors {
 
     private static void registerPartColors(ItemColors itemColors) {
         for (ItemDefinition<?> definition : AEParts.all()) {
+            if (definition == null) {
+                continue;
+            }
             Item item = definition.asItem();
             if (item instanceof PartItem) {
                 itemColors.registerItemColorHandler(new StaticItemColor(AEColor.TRANSPARENT), item);
