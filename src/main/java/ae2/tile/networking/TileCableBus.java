@@ -400,6 +400,13 @@ public class TileCableBus extends AEBaseTile implements IPartHost, IInWorldGridN
         if (capability == AECapabilities.IN_WORLD_GRID_NODE_HOST) {
             return true;
         }
+        if (ae2.parts.p2p.GtEnergyCapabilityMatch.matches(capability,
+            ae2.parts.p2p.GteuP2PTunnelPart.resolveEnergyCapability())
+            && this.appcompat$energyTunnel(facing) != null) {
+            // GregTech asks the bus directly for its energy capability; answering here means a cable
+            // connects on the first tick of a chunk load instead of waiting for a late registration.
+            return true;
+        }
         if (RegisterPartCapabilitiesEventInternal.hasCapability(this, capability, facing)) {
             return true;
         }
@@ -411,6 +418,17 @@ public class TileCableBus extends AEBaseTile implements IPartHost, IInWorldGridN
     public <T> T getCapability(@NotNull Capability<T> capability, @Nullable EnumFacing facing) {
         if (capability == AECapabilities.IN_WORLD_GRID_NODE_HOST) {
             return AECapabilities.IN_WORLD_GRID_NODE_HOST.cast(this);
+        }
+        if (ae2.parts.p2p.GtEnergyCapabilityMatch.matches(capability,
+            ae2.parts.p2p.GteuP2PTunnelPart.resolveEnergyCapability())) {
+            Object tunnel = this.appcompat$energyTunnel(facing);
+            if (tunnel instanceof ae2.parts.p2p.GteuP2PTunnelPart part) {
+                @SuppressWarnings("unchecked")
+                T exposed = (T) part.getExposedApi();
+                if (exposed != null) {
+                    return exposed;
+                }
+            }
         }
         T result = RegisterPartCapabilitiesEventInternal.getCapability(this, capability, facing);
         if (result != null) {
@@ -441,5 +459,19 @@ public class TileCableBus extends AEBaseTile implements IPartHost, IInWorldGridN
 
     private void invalidateRenderBoundingBox() {
         this.cachedRenderBoundingBox = null;
+    }
+    /** @return the EU tunnel mounted on that side of the bus, or null when this side holds another part. */
+    @javax.annotation.Nullable
+    private ae2.parts.p2p.GteuP2PTunnelPart appcompat$energyTunnel(@javax.annotation.Nullable net.minecraft.util.EnumFacing facing) {
+        if (facing == null) {
+            return null;
+        }
+        net.minecraft.util.EnumFacing side = facing.getOpposite();
+        try {
+            ae2.api.parts.IPart part = this.getPart(side);
+            return part instanceof ae2.parts.p2p.GteuP2PTunnelPart tunnel ? tunnel : null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 }

@@ -59,7 +59,6 @@ public final class InitCapabilityProviders {
             FEP2PTunnelPart.class);
         // GregTech injects its capability later than this bootstrap runs, so the registration is
         // deferred to a registrar that retries until the capability resolves.
-        net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(new ae2.parts.p2p.GteuP2PCapabilityRegistrar());
         partEvent.register(CapabilityEnergy.ENERGY,
             (part, side) -> ignoreSide(side, part.getEnergyStorage()),
             EnergyAcceptorPart.class);
