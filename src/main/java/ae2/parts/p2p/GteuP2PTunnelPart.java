@@ -49,6 +49,8 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     private static final long MAX_PENDING_PACKETS = 8L;
     private static final long DEFAULT_VOLTAGE = 8192L;
     private static final long DEFAULT_AMPERAGE = 4L;
+    /** Guards against a tunnel chain that feeds itself through GT wrenches and mirrors. */
+    private static final ThreadLocal<Boolean> TRANSFERRING = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     /** EU carried over between ticks so the 5% loss can be taken on the energy, not on whole amperes. */
     private long pendingEu;
@@ -195,16 +197,15 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
                 case "outputsEnergy":
                     return !this.part.isInputTunnel();
                 case "changeEnergy": {
-                    long delta = args != null && args.length > 0 && args[0] instanceof Long value ? value : 0L;
-                    return delta > 0 ? this.part.acceptEnergy(DEFAULT_VOLTAGE, Math.max(1L, delta / DEFAULT_VOLTAGE)) : 0L;
+                    // A carrier, not a battery: the tunnel never stores energy to hand back.
+                    return 0L;
                 }
                 case "removeEnergy": {
                     long amount = args != null && args.length > 0 && args[0] instanceof Long value ? value : 0L;
                     return this.part.removeEnergy(amount);
                 }
                 case "addEnergy": {
-                    long amount = args != null && args.length > 0 && args[0] instanceof Long value ? value : 0L;
-                    return this.part.acceptEnergy(DEFAULT_VOLTAGE, Math.max(1L, amount / DEFAULT_VOLTAGE));
+                    return 0L;
                 }
                 case "toString":
                     return "GteuP2PTunnel[" + this.part.getFrequency() + "]";
