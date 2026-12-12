@@ -466,9 +466,10 @@ public class TileCableBus extends AEBaseTile implements IPartHost, IInWorldGridN
         if (facing == null) {
             return null;
         }
-        net.minecraft.util.EnumFacing side = facing.getOpposite();
+        // The facing handed to hasCapability/getCapability is the side of this bus that is being
+        // queried, the same value the part capability registry receives, so it is used as it is.
         try {
-            ae2.api.parts.IPart part = this.getPart(side);
+            ae2.api.parts.IPart part = this.getPart(facing);
             return part instanceof ae2.parts.p2p.GteuP2PTunnelPart tunnel ? tunnel : null;
         } catch (RuntimeException ignored) {
             return null;
