@@ -177,8 +177,8 @@ public class EncodedPatternItem<T extends IPatternDetails> extends AEBaseItem {
     }
 
     @Nullable
-    public IPatternDetails decode(ItemStack stack, World level) {
-        if (stack.getItem() != this || level == null) {
+    public IPatternDetails decode(ItemStack stack, @Nullable World level) {
+        if (stack.getItem() != this) {
             return null;
         }
 
@@ -191,8 +191,8 @@ public class EncodedPatternItem<T extends IPatternDetails> extends AEBaseItem {
     }
 
     @Nullable
-    public IPatternDetails decode(AEItemKey what, World level) {
-        if (what == null || level == null) {
+    public IPatternDetails decode(AEItemKey what, @Nullable World level) {
+        if (what == null) {
             return null;
         }
 

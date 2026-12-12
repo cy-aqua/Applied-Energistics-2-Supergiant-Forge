@@ -4,83 +4,65 @@ package ae2.parts.p2p;
  * The energy arithmetic of the EU point-to-point tunnel, free of Minecraft types.
  * <p>
  * GregTech moves energy as amperes at a voltage and answers {@code acceptEnergyFromNetwork} with the
- * amperes it actually took, so the tunnel counts in amperes of the upstream packet. The five percent it
- * keeps may only be charged once an ampere has really been delivered, which is what stops a machine that
- * refuses the push from being paid for with energy that was never made, and what keeps a single ampere
- * from being rounded away.
+ * amperes it actually took (never EU). To apply a fixed 5% overall EU loss cleanly across 1A, 4A,
+ * 16A, and multi-output networks without ever creating free energy on refused pushes or dropping
+ * single-ampere packets to zero, the tunnel reduces the forwarded packet voltage by 5% (just like
+ * GregTech's own cable loss model) and charges the upstream network for the exact number of amperes
+ * accepted downstream.
  */
 public final class GteuP2PTunnelMath {
 
-    /** Share of the carried energy that reaches the machine. */
+    /** Share of the carried energy that reaches the downstream machine (5% fixed loss). */
     public static final double EFFICIENCY = 0.95;
+    public static final long EFFICIENCY_NUMERATOR = 95L;
+    public static final long EFFICIENCY_DENOMINATOR = 100L;
 
     private GteuP2PTunnelMath() {
     }
 
     /**
-     * Amperes that may be forwarded when {@code amperes} arrive from the upstream container.
+     * Computes the packet voltage delivered downstream after the fixed 5% tunnel loss.
      * <p>
-     * One ampere is kept rather than cut to zero, and the missing part of it is accounted by
-     * {@link #efficiencyDebt(long, long)} once it has really been delivered.
+     * Uses overflow-safe integer math so every GregTech tier from ULV to MAX works accurately. Any
+     * positive input voltage delivers at least 1 EU/amp so low-voltage packets never collapse to zero.
      */
-    public static long forwardedAmperes(long amperes) {
-        if (amperes <= 0) {
-            return 0;
+    public static long deliveredVoltage(long voltage) {
+        if (voltage <= 0L) {
+            return 0L;
         }
-        long forwarded = (long) Math.floor(amperes * EFFICIENCY);
-        return forwarded == 0 ? 1 : forwarded;
-    }
-
-    /** Energy of a packet, in EU. */
-    public static long packetEnergy(long voltage, long amperes) {
-        if (voltage <= 0 || amperes <= 0) {
-            return 0;
-        }
-        return voltage * amperes;
+        long quotient = voltage / EFFICIENCY_DENOMINATOR;
+        long remainder = voltage % EFFICIENCY_DENOMINATOR;
+        long delivered = quotient * EFFICIENCY_NUMERATOR + (remainder * EFFICIENCY_NUMERATOR) / EFFICIENCY_DENOMINATOR;
+        return Math.max(1L, delivered);
     }
 
     /**
-     * Amperes to take from the upstream container: what was forwarded and accepted, and never more, so
-     * several outputs cannot turn one packet into several.
+     * Amperes to take from the upstream container: what was delivered downstream, capped by the
+     * amperes offered so multiple outputs can never multiply a packet.
      */
     public static long chargeableAmperes(long deliveredAmperes, long offeredAmperes) {
-        if (deliveredAmperes <= 0 || offeredAmperes <= 0) {
-            return 0;
+        if (deliveredAmperes <= 0L || offeredAmperes <= 0L) {
+            return 0L;
         }
         return Math.min(deliveredAmperes, offeredAmperes);
     }
 
-    /**
-     * Amperes the tunnel may charge above what it forwarded, out of the 5% it kept, once amperes have
-     * really been delivered downstream. Nothing is recorded for a refused push.
-     */
-    public static long efficiencyDebt(long deliveredAmperes, long arrivedAmperes) {
-        if (deliveredAmperes <= 0 || arrivedAmperes <= 0) {
-            return 0;
+    /** Energy of a packet, in EU, saturating instead of overflowing. */
+    public static long packetEnergy(long voltage, long amperes) {
+        if (voltage <= 0L || amperes <= 0L) {
+            return 0L;
         }
-        long kept = Math.max(0L, arrivedAmperes - forwardedAmperes(arrivedAmperes));
-        return Math.min(kept, deliveredAmperes);
+        if (voltage > Long.MAX_VALUE / amperes) {
+            return Long.MAX_VALUE;
+        }
+        return voltage * amperes;
     }
 
-    /** Energy of one packet in EU, kept for the older call sites. */
-    public static long keptEnergy(long packetEnergy) {
-        if (packetEnergy <= 0) {
-            return 0;
+    /** Computes an equal first-pass ampere share for {@code outputCount} outputs, at least 1A each. */
+    public static long fairShareAmperes(long remainingAmperes, int outputCount) {
+        if (remainingAmperes <= 0L || outputCount <= 0) {
+            return 0L;
         }
-        return (long) Math.floor(packetEnergy * EFFICIENCY);
-    }
-
-    /** Adds kept energy to the pending amount, capped so a refusing machine cannot grow it. */
-    public static long accumulate(long pending, long kept, long voltage, long maxPackets) {
-        long cap = Math.max(voltage, voltage * Math.max(1L, maxPackets));
-        return Math.min(Math.max(0L, pending) + Math.max(0L, kept), cap);
-    }
-
-    /** How many whole ampere packets of {@code voltage} fit in {@code pending}. */
-    public static long packets(long pending, long voltage) {
-        if (pending <= 0 || voltage <= 0) {
-            return 0;
-        }
-        return pending / voltage;
+        return Math.max(1L, remainingAmperes / outputCount);
     }
 }

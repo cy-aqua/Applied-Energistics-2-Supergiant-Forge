@@ -17,8 +17,8 @@ public class AEPatternDecoder implements IPatternDetailsDecoder {
 
     @Nullable
     @Override
-    public IPatternDetails decodePattern(AEItemKey what, World level) {
-        if (level == null || what == null || !(what.getItem() instanceof EncodedPatternItem<?> encodedPatternItem)) {
+    public IPatternDetails decodePattern(AEItemKey what, @Nullable World level) {
+        if (what == null || !(what.getItem() instanceof EncodedPatternItem<?> encodedPatternItem)) {
             return null;
         }
 
