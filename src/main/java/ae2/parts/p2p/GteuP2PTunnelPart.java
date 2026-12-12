@@ -245,41 +245,51 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     }
 
     long acceptEnergy(long voltage, long amperage) {
-        if (voltage <= 0 || amperage <= 0) {
+        // Break a chain that feeds itself: a tunnel reached again while it is already moving energy
+        // answers nothing instead of recursing until the server thread runs out of stack.
+        if (Boolean.TRUE.equals(TRANSFERRING.get())) {
             return 0;
         }
-        if (!this.isInputTunnel()) {
-            // Output tunnels only hand energy to the machine in front of them.
-            return this.pushToNeighbour(voltage, amperage);
-        }
-
-        java.util.List<GteuP2PTunnelPart> outputs = this.getOutputs();
-        if (outputs.isEmpty()) {
-            return 0;
-        }
-
-        // GregTech moves EU in voltage x amperage packets and a machine only takes whole amperes at the
-        // voltage it is fed, so a flat 5% taken per packet would either be lost entirely (486 of 512 EU
-        // is not one whole ampere) or swallowed by rounding up. The loss is kept as a remainder instead:
-        // 95% of every arriving packet is accumulated and forwarded as whole ampere packets, so the
-        // average carried energy is exactly 95% of the input.
-        long packetEu = GteuP2PTunnelMath.packetEnergy(voltage, amperage);
-        long keptEu = GteuP2PTunnelMath.keptEnergy(packetEu);
-        this.pendingEu = GteuP2PTunnelMath.accumulate(this.pendingEu, keptEu, voltage, MAX_PENDING_PACKETS);
-
-        long movedEu = 0;
-        while (this.pendingEu >= voltage) {
-            long movedThisRound = 0;
-            for (GteuP2PTunnelPart output : outputs) {
-                movedThisRound += output.pushToNeighbour(voltage, 1L);
+        TRANSFERRING.set(Boolean.TRUE);
+        try {
+            if (voltage <= 0 || amperage <= 0) {
+                return 0;
             }
-            if (movedThisRound <= 0) {
-                break;
+            if (!this.isInputTunnel()) {
+                // Output tunnels only hand energy to the machine in front of them.
+                return this.pushToNeighbour(voltage, amperage);
             }
-            this.pendingEu -= voltage;
-            movedEu += movedThisRound;
+    
+            java.util.List<GteuP2PTunnelPart> outputs = this.getOutputs();
+            if (outputs.isEmpty()) {
+                return 0;
+            }
+    
+            // GregTech moves EU in voltage x amperage packets and a machine only takes whole amperes at the
+            // voltage it is fed, so a flat 5% taken per packet would either be lost entirely (486 of 512 EU
+            // is not one whole ampere) or swallowed by rounding up. The loss is kept as a remainder instead:
+            // 95% of every arriving packet is accumulated and forwarded as whole ampere packets, so the
+            // average carried energy is exactly 95% of the input.
+            long packetEu = GteuP2PTunnelMath.packetEnergy(voltage, amperage);
+            long keptEu = GteuP2PTunnelMath.keptEnergy(packetEu);
+            this.pendingEu = GteuP2PTunnelMath.accumulate(this.pendingEu, keptEu, voltage, MAX_PENDING_PACKETS);
+    
+            long movedEu = 0;
+            while (this.pendingEu >= voltage) {
+                long movedThisRound = 0;
+                for (GteuP2PTunnelPart output : outputs) {
+                    movedThisRound += output.pushToNeighbour(voltage, 1L);
+                }
+                if (movedThisRound <= 0) {
+                    break;
+                }
+                this.pendingEu -= voltage;
+                movedEu += movedThisRound;
+            }
+            return Math.min(movedEu, packetEu);
+        } finally {
+            TRANSFERRING.set(Boolean.FALSE);
         }
-        return Math.min(movedEu, packetEu);
     }
 
     long removeEnergy(long amount) {
