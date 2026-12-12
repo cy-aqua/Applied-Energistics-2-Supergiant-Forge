@@ -32,7 +32,10 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -65,8 +68,9 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     private static final boolean DEBUG_LOGGING = Boolean.getBoolean("ae2.gteuP2pDebug");
     private static final long DEBUG_LOG_INTERVAL_MS = 5000L;
 
-    /** Guards against a tunnel chain that feeds itself through cables or mirrors. */
-    private static final ThreadLocal<Boolean> TRANSFERRING = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    /** Guards against a tunnel feeding back into itself while allowing unrelated tunnels on the same thread. */
+    private static final ThreadLocal<Set<GteuP2PTunnelPart>> ACTIVE_TUNNELS = ThreadLocal
+        .withInitial(() -> Collections.newSetFromMap(new IdentityHashMap<>()));
     private static final AtomicBoolean LOGGED_REFLECTION_FAILURE = new AtomicBoolean(false);
 
     private static volatile Class<?> cachedContainerClass;
@@ -76,6 +80,10 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     private static volatile Method energyCanBeInsertedMethod;
     private static volatile Method energyCapacityMethod;
     private static volatile Method energyStoredMethod;
+    private static volatile Method inputVoltageMethod;
+    private static volatile Method inputAmperageMethod;
+    private static volatile Method outputVoltageMethod;
+    private static volatile Method outputAmperageMethod;
 
     private static final P2PModels MODELS = new P2PModels(AppEng.makeId("part/p2p/p2p_tunnel_gteu"),
         AppEng.makeId("part/p2p_tunnel_energy"));
@@ -117,6 +125,10 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             energyCanBeInsertedMethod = containerClass.getMethod("getEnergyCanBeInserted");
             energyCapacityMethod = containerClass.getMethod("getEnergyCapacity");
             energyStoredMethod = containerClass.getMethod("getEnergyStored");
+            inputVoltageMethod = containerClass.getMethod("getInputVoltage");
+            inputAmperageMethod = containerClass.getMethod("getInputAmperage");
+            outputVoltageMethod = containerClass.getMethod("getOutputVoltage");
+            outputAmperageMethod = containerClass.getMethod("getOutputAmperage");
             cachedContainerClass = containerClass;
             return containerClass;
         } catch (ReflectiveOperationException | LinkageError ignored) {
@@ -236,13 +248,13 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
                 case "getEnergyStored":
                     return this.part.getNetworkStored();
                 case "getInputAmperage":
-                    return this.part.isInputTunnel() ? MAX_AMPERAGE : 0L;
+                    return this.part.getReportedInputAmperage();
                 case "getInputVoltage":
-                    return this.part.isInputTunnel() ? MAX_VOLTAGE : 0L;
+                    return this.part.getReportedInputVoltage();
                 case "getOutputAmperage":
-                    return !this.part.isInputTunnel() ? MAX_AMPERAGE : 0L;
+                    return this.part.getReportedOutputAmperage();
                 case "getOutputVoltage":
-                    return !this.part.isInputTunnel() ? MAX_VOLTAGE : 0L;
+                    return this.part.getReportedOutputVoltage();
                 case "inputsEnergy": {
                     EnumFacing side = args != null && args.length > 0 && args[0] instanceof EnumFacing f ? f : null;
                     // Do not gate connection on isActive(): GT cables probe inputsEnergy during chunk load
@@ -302,15 +314,25 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
         return side == null || partSide == null || side == partSide;
     }
 
+    /** Enters per-tunnel re-entrancy tracking; returns {@code false} if this tunnel is already on the call stack. */
+    boolean enterTransfer() {
+        return ACTIVE_TUNNELS.get().add(this);
+    }
+
+    /** Leaves per-tunnel re-entrancy tracking for this tunnel. */
+    void exitTransfer() {
+        ACTIVE_TUNNELS.get().remove(this);
+    }
+
     long acceptEnergy(long voltage, long amperage) {
         if (voltage <= 0L || amperage <= 0L || !this.isInputTunnel() || !this.isActive()) {
             return 0L;
         }
-        // Break a chain that feeds itself: a tunnel reached again while already transferring answers 0.
-        if (Boolean.TRUE.equals(TRANSFERRING.get())) {
+        // Break a chain that feeds back into this same tunnel while still allowing independent tunnels
+        // (or chained distinct tunnels A -> B) to transfer on the same thread.
+        if (!this.enterTransfer()) {
             return 0L;
         }
-        TRANSFERRING.set(Boolean.TRUE);
         try {
             List<GteuP2PTunnelPart> activeOutputs = this.collectActiveOutputs();
             if (activeOutputs.isEmpty()) {
@@ -358,7 +380,7 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
             }
             return charged;
         } finally {
-            TRANSFERRING.set(Boolean.FALSE);
+            this.exitTransfer();
         }
     }
 
@@ -459,67 +481,187 @@ public class GteuP2PTunnelPart extends CapabilityP2PTunnelPart<GteuP2PTunnelPart
     }
 
     long getNetworkCanBeInserted() {
-        if (!this.isInputTunnel() || !this.isActive() || Boolean.TRUE.equals(TRANSFERRING.get())) {
+        if (!this.isInputTunnel() || !this.isActive() || !this.enterTransfer()) {
             return 0L;
         }
-        TRANSFERRING.set(Boolean.TRUE);
         try {
-            return this.sumDownstreamLong(energyCanBeInsertedMethod);
+            return this.sumDownstreamLong(energyCanBeInsertedMethod, SAFE_REPORTED_ENERGY_CAP);
         } finally {
-            TRANSFERRING.set(Boolean.FALSE);
+            this.exitTransfer();
         }
     }
 
     long getNetworkCapacity() {
-        if (!this.isInputTunnel() || !this.isActive() || Boolean.TRUE.equals(TRANSFERRING.get())) {
+        if (!this.isInputTunnel() || !this.isActive() || !this.enterTransfer()) {
             return 0L;
         }
-        TRANSFERRING.set(Boolean.TRUE);
         try {
-            return this.sumDownstreamLong(energyCapacityMethod);
+            return this.sumDownstreamLong(energyCapacityMethod, SAFE_REPORTED_ENERGY_CAP);
         } finally {
-            TRANSFERRING.set(Boolean.FALSE);
+            this.exitTransfer();
         }
     }
 
     long getNetworkStored() {
-        if (!this.isInputTunnel() || !this.isActive() || Boolean.TRUE.equals(TRANSFERRING.get())) {
+        if (!this.isInputTunnel() || !this.isActive() || !this.enterTransfer()) {
             return 0L;
         }
-        TRANSFERRING.set(Boolean.TRUE);
         try {
-            return this.sumDownstreamLong(energyStoredMethod);
+            return this.sumDownstreamLong(energyStoredMethod, SAFE_REPORTED_ENERGY_CAP);
         } finally {
-            TRANSFERRING.set(Boolean.FALSE);
+            this.exitTransfer();
         }
     }
 
-    private long sumDownstreamLong(Method metricMethod) {
+    /**
+     * Reports the maximum input voltage accepted by active downstream targets, avoiding a hardcoded
+     * {@code Integer.MAX_VALUE} declaration when inspecting or aggregating containers.
+     */
+    long getReportedInputVoltage() {
+        if (!this.isInputTunnel() || !this.isActive() || !this.enterTransfer()) {
+            return 0L;
+        }
+        try {
+            long maxVoltage = 0L;
+            for (GteuP2PTunnelPart output : this.collectActiveOutputs()) {
+                Object container = adjacentContainer(output);
+                long value = invokeLongMethod(container, inputVoltageMethod);
+                if (value > maxVoltage) {
+                    maxVoltage = Math.min(value, MAX_VOLTAGE);
+                }
+            }
+            return maxVoltage;
+        } finally {
+            this.exitTransfer();
+        }
+    }
+
+    /** Reports the summed input amperage of active downstream targets, capped to {@link #MAX_AMPERAGE}. */
+    long getReportedInputAmperage() {
+        if (!this.isInputTunnel() || !this.isActive() || !this.enterTransfer()) {
+            return 0L;
+        }
+        try {
+            return this.sumDownstreamLong(inputAmperageMethod, MAX_AMPERAGE);
+        } finally {
+            this.exitTransfer();
+        }
+    }
+
+    /**
+     * Reports the delivered output voltage (after the 5% tunnel loss) based on the active upstream
+     * input tunnel's connected source or cable rating.
+     */
+    long getReportedOutputVoltage() {
+        if (this.isInputTunnel() || !this.isActive() || !this.enterTransfer()) {
+            return 0L;
+        }
+        try {
+            long maxSourceVoltage = 0L;
+            for (GteuP2PTunnelPart input : this.collectActiveInputs()) {
+                Object container = adjacentContainer(input);
+                long value = readSourceSpec(container, outputVoltageMethod, inputVoltageMethod);
+                if (value > maxSourceVoltage) {
+                    maxSourceVoltage = Math.min(value, MAX_VOLTAGE);
+                }
+            }
+            return maxSourceVoltage > 0L ? GteuP2PTunnelMath.deliveredVoltage(maxSourceVoltage) : 0L;
+        } finally {
+            this.exitTransfer();
+        }
+    }
+
+    /** Reports the upstream source/cable amperage available on this output tunnel, capped to {@link #MAX_AMPERAGE}. */
+    long getReportedOutputAmperage() {
+        if (this.isInputTunnel() || !this.isActive() || !this.enterTransfer()) {
+            return 0L;
+        }
+        try {
+            long totalAmps = 0L;
+            for (GteuP2PTunnelPart input : this.collectActiveInputs()) {
+                Object container = adjacentContainer(input);
+                long value = readSourceSpec(container, outputAmperageMethod, inputAmperageMethod);
+                if (value > 0L) {
+                    if (value >= MAX_AMPERAGE - totalAmps) {
+                        return MAX_AMPERAGE;
+                    }
+                    totalAmps += value;
+                }
+            }
+            return totalAmps;
+        } finally {
+            this.exitTransfer();
+        }
+    }
+
+    private List<GteuP2PTunnelPart> collectActiveInputs() {
+        List<GteuP2PTunnelPart> inputs = this.getInputs();
+        if (inputs == null || inputs.isEmpty()) {
+            GteuP2PTunnelPart single = this.getInput();
+            if (single != null && single != this && single.isActive()) {
+                return List.of(single);
+            }
+            return List.of();
+        }
+        List<GteuP2PTunnelPart> active = new ArrayList<>(inputs.size());
+        for (GteuP2PTunnelPart input : inputs) {
+            if (input != null && input != this && input.isActive()) {
+                active.add(input);
+            }
+        }
+        return active;
+    }
+
+    private static Object adjacentContainer(GteuP2PTunnelPart part) {
+        if (part == null) {
+            return null;
+        }
+        EnumFacing side = part.getSide();
+        World world = part.getLevel();
+        TileEntity host = part.getTileEntity();
+        if (side == null || world == null || host == null) {
+            return null;
+        }
+        return findContainer(world.getTileEntity(host.getPos().offset(side)), side.getOpposite());
+    }
+
+    /**
+     * Reads a source container's primary output spec, falling back to its input spec for GregTech
+     * {@code EnergyNetHandler} cables which only report cable voltage/amperage via {@code getInput*()}.
+     */
+    static long readSourceSpec(Object container, Method primaryMethod, Method fallbackMethod) {
+        long primary = invokeLongMethod(container, primaryMethod);
+        if (primary > 0L) {
+            return primary;
+        }
+        return invokeLongMethod(container, fallbackMethod);
+    }
+
+    static long invokeLongMethod(Object container, Method metricMethod) {
+        if (container == null || metricMethod == null) {
+            return 0L;
+        }
+        try {
+            Object value = metricMethod.invoke(container);
+            return value instanceof Long amount && amount > 0L ? amount : 0L;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return 0L;
+        }
+    }
+
+    private long sumDownstreamLong(Method metricMethod, long cap) {
         if (metricMethod == null) {
             return 0L;
         }
         long total = 0L;
         for (GteuP2PTunnelPart output : this.collectActiveOutputs()) {
-            EnumFacing side = output.getSide();
-            World world = output.getLevel();
-            TileEntity host = output.getTileEntity();
-            if (side == null || world == null || host == null) {
-                continue;
-            }
-            Object container = findContainer(world.getTileEntity(host.getPos().offset(side)), side.getOpposite());
-            if (container == null) {
-                continue;
-            }
-            try {
-                Object value = metricMethod.invoke(container);
-                if (value instanceof Long amount && amount > 0L) {
-                    if (amount >= SAFE_REPORTED_ENERGY_CAP - total) {
-                        return SAFE_REPORTED_ENERGY_CAP;
-                    }
-                    total += amount;
+            Object container = adjacentContainer(output);
+            long amount = invokeLongMethod(container, metricMethod);
+            if (amount > 0L) {
+                if (amount >= cap - total) {
+                    return cap;
                 }
-            } catch (ReflectiveOperationException | RuntimeException ignored) {
-                // Ignore misbehaving downstream containers during capacity inspection.
+                total += amount;
             }
         }
         return total;
