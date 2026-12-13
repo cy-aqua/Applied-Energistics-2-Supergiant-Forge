@@ -214,6 +214,10 @@ public final class ActivePatternProviderDirectory implements IGridService, IGrid
         if (container instanceof PatternProviderLogicHost host) {
             return getProviderLocation(host.getTileEntity(), null);
         }
+        TileEntity terminalTile = container.getTerminalBlockEntity();
+        if (terminalTile != null) {
+            return getProviderLocation(terminalTile, null);
+        }
         return null;
     }
 
@@ -313,9 +317,18 @@ public final class ActivePatternProviderDirectory implements IGridService, IGrid
         this.activeProviders = Collections.unmodifiableList(providers);
     }
 
+    @Nullable
+    private static PatternContainer resolvePatternContainer(IGridNode gridNode) {
+        if (gridNode.getOwner() instanceof PatternContainer container) {
+            return container;
+        }
+        return gridNode.getService(PatternContainer.class);
+    }
+
     @Override
     public void addNode(IGridNode gridNode, @Nullable NBTTagCompound savedData) {
-        if (!(gridNode.getOwner() instanceof PatternContainer container)) {
+        PatternContainer container = resolvePatternContainer(gridNode);
+        if (container == null) {
             return;
         }
         if (this.candidates.putIfAbsent(gridNode, new Candidate(container, gridNode.isOnline())) != null) {

@@ -35,6 +35,7 @@ import ae2.helpers.patternprovider.PatternProviderLogicHost;
 import ae2.items.parts.PartModels;
 import ae2.parts.AEBasePart;
 import ae2.parts.PartModel;
+import ae2.starmap.StarmapGrid;
 import ae2.util.SettingsFrom;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
@@ -198,6 +199,15 @@ public class PatternProviderPart extends AEBasePart implements PatternProviderLo
             return MODELS_ON;
         } else {
             return MODELS_OFF;
+        }
+    }
+
+    @Override
+    public void onCustomNameChanged() {
+        super.onCustomNameChanged();
+        var grid = getGrid();
+        if (grid != null) {
+            grid.getService(StarmapGrid.class).providerRenamed(this.logic);
         }
     }
 

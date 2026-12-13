@@ -29,6 +29,7 @@ import ae2.api.upgrades.IUpgradeInventory;
 import ae2.api.upgrades.IUpgradeableObject;
 import ae2.api.util.IConfigManager;
 import ae2.api.util.IConfigurableObject;
+import ae2.api.util.ICustomName;
 import ae2.container.GuiIds;
 import ae2.container.ISubGui;
 import ae2.core.gui.GuiOpener;
@@ -154,7 +155,11 @@ public interface PatternProviderLogicHost
     @Override
     default void setTerminalCustomName(@Nullable String name) {
         setCustomName(name);
-        saveChanges();
+        if (this instanceof ICustomName customName) {
+            customName.onCustomNameChanged();
+        } else {
+            saveChanges();
+        }
         var grid = getGrid();
         if (grid != null) grid.getService(StarmapGrid.class).providerRenamed(getLogic());
     }

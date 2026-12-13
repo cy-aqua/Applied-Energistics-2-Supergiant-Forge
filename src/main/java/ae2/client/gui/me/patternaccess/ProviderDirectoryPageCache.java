@@ -43,16 +43,43 @@ public final class ProviderDirectoryPageCache {
                 BlockPos.fromLong(entry.locationPos()),
                 side);
         }
+        String displayName = resolveClientDisplayName(entry);
         return new ProviderSelectionOverlay.ProviderEntry(
             entry.providerEntryId(),
             entry.icon(),
             location,
             entry.hasLocation(),
-            entry.providerName(),
+            displayName,
             entry.emptySlots(),
             entry.recipeTypeCount(),
             entry.recipeTypeUids(),
             entry.acceptsProcessingPatterns());
+    }
+
+    static String resolveClientDisplayName(ProviderDirectoryPage.Entry entry) {
+        String providerName = entry.providerName();
+        if (!isFallbackUnnamed(providerName)) {
+            return providerName;
+        }
+        if (entry.icon() != null) {
+            String iconName = entry.icon().getDisplayName().getUnformattedText();
+            if (!isFallbackUnnamed(iconName)) {
+                return iconName;
+            }
+        }
+        return providerName;
+    }
+
+    private static boolean isFallbackUnnamed(String text) {
+        if (text == null) {
+            return true;
+        }
+        String trimmed = text.trim();
+        return trimmed.isEmpty()
+            || "unnamed".equals(trimmed)
+            || "unnamed.name".equals(trimmed)
+            || "tile.unnamed".equals(trimmed)
+            || "tile.unnamed.name".equals(trimmed);
     }
 
     public DirectoryPageView put(ProviderDirectoryPage page) {

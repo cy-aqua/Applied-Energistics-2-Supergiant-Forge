@@ -3,12 +3,14 @@ package ae2.helpers.patternprovider;
 import ae2.api.implementations.blockentities.PatternContainerGroup;
 import ae2.api.inventories.InternalInventory;
 import ae2.api.networking.IGrid;
+import ae2.api.networking.IGridNodeService;
 import ae2.api.stacks.AEItemKey;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.tileentity.TileEntity;
 
 import org.jetbrains.annotations.Nullable;
 
-public interface PatternContainer {
+public interface PatternContainer extends IGridNodeService {
     @Nullable
     IGrid getGrid();
 
@@ -57,6 +59,15 @@ public interface PatternContainer {
      */
     default boolean isReadOnly() {
         return false;
+    }
+
+    /**
+     * Optional world block entity for external {@link PatternContainer} adapters registered as a grid node service
+     * rather than directly implemented on a {@link TileEntity} or {@code AEBasePart}.
+     */
+    @Nullable
+    default TileEntity getTerminalBlockEntity() {
+        return null;
     }
 
     PatternContainerGroup getTerminalGroup();

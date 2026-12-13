@@ -165,6 +165,36 @@ class ActivePatternProviderDirectoryTest {
         assertEquals(List.of(container), directory.getActiveProviders());
     }
 
+    @Test
+    void discoversExternalPatternContainerRegisteredAsGridNodeServiceAndMatchesChineseName() {
+        var directory = new ActivePatternProviderDirectory(new TestGrid());
+        var container = new TestPatternContainer("ME样板总成-化学反应釜");
+        container.inventory = new AppEngInternalInventory(36);
+        var node = new TestNode(new Object(), true, container);
+
+        directory.addNode(node, null);
+        assertEquals(List.of(container), directory.getActiveProviders());
+
+        var descriptors = directory.getSelectableProviderDescriptors();
+        assertEquals(1, descriptors.size());
+        var descriptor = descriptors.getFirst();
+        assertEquals("ME样板总成-化学反应釜", descriptor.providerName());
+        assertEquals(36, descriptor.emptySlots());
+        assertSame(container, directory.resolveSelectableProvider(descriptor.providerKey()));
+
+        var mappingData = new ae2.core.worlddata.PatternProviderMappingData();
+        assertTrue(ActivePatternProviderDirectory.matchesDirectoryQuery(descriptor, mappingData, "化学反应釜"));
+        var pageEntry = ActivePatternProviderDirectory.createDirectoryPageEntry(1L, descriptor, mappingData, "化学");
+        assertEquals("ME样板总成-化学反应釜", pageEntry.providerName());
+
+        node.active = false;
+        directory.onNodeStateChanged(node);
+        assertTrue(directory.getActiveProviders().isEmpty());
+
+        directory.removeNode(node);
+        assertNull(directory.resolveSelectableProvider(descriptor.providerKey()));
+    }
+
     private static final class CountingVersionedInventory extends AppEngInternalInventory
         implements VersionedInternalInventory {
         private int reads;
@@ -200,7 +230,16 @@ class ActivePatternProviderDirectoryTest {
     }
 
     private static final class TestPatternContainer implements PatternContainer {
+        private final String displayName;
         private InternalInventory inventory = InternalInventory.empty();
+
+        private TestPatternContainer() {
+            this("test");
+        }
+
+        private TestPatternContainer(String displayName) {
+            this.displayName = displayName;
+        }
 
         @Override
         public IGrid getGrid() {
@@ -219,21 +258,30 @@ class ActivePatternProviderDirectoryTest {
 
         @Override
         public PatternContainerGroup getTerminalGroup() {
-            return new PatternContainerGroup(null, new TextComponentString("test"), List.of());
+            return new PatternContainerGroup(null, new TextComponentString(this.displayName), List.of());
         }
     }
 
     private static final class TestNode implements IGridNode {
         private final Object owner;
+        private final PatternContainer patternContainerService;
         private boolean active;
 
         private TestNode(Object owner, boolean active) {
+            this(owner, active, null);
+        }
+
+        private TestNode(Object owner, boolean active, PatternContainer patternContainerService) {
             this.owner = owner;
             this.active = active;
+            this.patternContainerService = patternContainerService;
         }
 
         @Override
         public <T extends IGridNodeService> T getService(Class<T> serviceClass) {
+            if (serviceClass == PatternContainer.class && this.patternContainerService != null) {
+                return serviceClass.cast(this.patternContainerService);
+            }
             return null;
         }
 

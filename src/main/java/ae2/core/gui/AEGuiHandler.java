@@ -202,6 +202,7 @@ import ae2.tile.storage.TileIOPort;
 import ae2.tile.storage.TileMEChest;
 import ae2.tile.storage.TileSkyChest;
 import ae2.util.CollectionLoops;
+import ae2.util.ExternalCustomNameAdapter;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
@@ -508,8 +509,9 @@ public class AEGuiHandler implements IGuiHandler {
                 if (renamer != null) {
                     return renamer;
                 }
-                if (te instanceof ICustomName customName) {
-                    return initTileContainer(new ContainerRenamer(player.inventory, customName), te, ID);
+                ICustomName customName = ExternalCustomNameAdapter.of(te);
+                if (customName != null) {
+                    return initTileContainer(new ContainerRenamer(player.inventory, te, customName), te, ID);
                 }
             }
             case IMPORT_BUS -> {
@@ -968,8 +970,11 @@ public class AEGuiHandler implements IGuiHandler {
             case RENAMER -> {
                 ContainerRenamer renamer = createPartContainer(player, partLocator(x, y, z), ID, ICustomName.class,
                     host -> new ContainerRenamer(player.inventory, host));
-                if (renamer == null && te instanceof ICustomName customName) {
-                    renamer = initTileContainer(new ContainerRenamer(player.inventory, customName), te, ID);
+                if (renamer == null) {
+                    ICustomName customName = ExternalCustomNameAdapter.of(te);
+                    if (customName != null) {
+                        renamer = initTileContainer(new ContainerRenamer(player.inventory, te, customName), te, ID);
+                    }
                 }
                 return renamer == null ? null : new GuiRenamer(renamer, player.inventory,
                     GuiStyleManager.loadStyleDoc("/screens/renamer.json"));

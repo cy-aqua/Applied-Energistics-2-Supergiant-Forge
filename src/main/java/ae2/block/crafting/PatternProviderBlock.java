@@ -20,6 +20,7 @@ package ae2.block.crafting;
 import ae2.api.networking.extensions.GridLogicExtensions;
 import ae2.block.AEBaseTileBlock;
 import ae2.core.gui.locator.GuiHostLocators;
+import ae2.items.tools.quartz.QuartzCuttingKnifeItem;
 import ae2.tile.crafting.TilePatternProvider;
 import ae2.util.InteractionUtil;
 import ae2.util.Platform;
@@ -84,10 +85,8 @@ public class PatternProviderBlock extends AEBaseTileBlock<TilePatternProvider> {
     public boolean onBlockActivated(World world, BlockPos pos, IBlockState state, EntityPlayer player, EnumHand hand,
                                     EnumFacing facing, float hitX, float hitY, float hitZ) {
         ItemStack heldForRename = player.getHeldItem(hand);
-        if (!heldForRename.isEmpty()
-            && ae2.core.definitions.AEItems.CERTUS_QUARTZ_KNIFE.item() != null
-            && heldForRename.getItem() == ae2.core.definitions.AEItems.CERTUS_QUARTZ_KNIFE.item()) {
-            // The quartz knife renames the provider through its own item interaction.
+        if (!heldForRename.isEmpty() && heldForRename.getItem() instanceof QuartzCuttingKnifeItem) {
+            // Both Certus and Nether quartz knives rename the provider through their own item interaction.
             return false;
         }
         if (super.onBlockActivated(world, pos, state, player, hand, facing, hitX, hitY, hitZ)) {

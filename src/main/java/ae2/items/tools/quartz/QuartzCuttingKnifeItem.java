@@ -10,6 +10,7 @@ import ae2.core.gui.locator.GuiHostLocators;
 import ae2.core.gui.locator.ItemGuiHostLocator;
 import ae2.items.AEBaseItem;
 import ae2.tile.networking.TileCableBus;
+import ae2.util.ExternalCustomNameAdapter;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
@@ -54,7 +55,7 @@ public class QuartzCuttingKnifeItem extends AEBaseItem implements IGuiItem {
                 return true;
             }
         }
-        if (tile instanceof ICustomName) {
+        if (ExternalCustomNameAdapter.of(tile) != null) {
             if (!world.isRemote) {
                 GuiOpener.openGui(player, GuiIds.GuiKey.RENAMER, tile);
             }

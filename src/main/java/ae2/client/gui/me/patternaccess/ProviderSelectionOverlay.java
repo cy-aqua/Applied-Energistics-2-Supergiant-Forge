@@ -51,6 +51,7 @@ import net.minecraft.util.text.TextFormatting;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
+import org.lwjgl.opengl.GL11;
 
 import java.awt.Rectangle;
 import java.util.ArrayList;
@@ -167,6 +168,12 @@ public final class ProviderSelectionOverlay<C extends AEBaseContainer & IProvide
         GlStateManager.disableDepth();
         GlStateManager.enableBlend();
         GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+    }
+
+    private static void clearOverlayDepthBuffer() {
+        GlStateManager.depthMask(true);
+        GlStateManager.depthFunc(GL11.GL_LEQUAL);
+        GlStateManager.clear(GL11.GL_DEPTH_BUFFER_BIT);
     }
 
     private static String getRecipeTypeDisplayName(String uid) {
@@ -438,15 +445,20 @@ public final class ProviderSelectionOverlay<C extends AEBaseContainer & IProvide
         GlStateManager.pushMatrix();
         GlStateManager.translate(0, 0, GuiRenderLayers.FLOATING_WINDOW);
         try {
+            // Isolate the floating overlay from depth values left by underlying 3D slot items.
+            GuiRenderLayers.prepareFloatingOverlayDepthLayer(ProviderSelectionOverlay::clearOverlayDepthBuffer,
+                ProviderSelectionOverlay::restoreGuiStateAfterTitleIcon);
             Objects.requireNonNull(bg, "Provider selection overlay is missing a background");
             bg.dest(overlayOrigin.x(), overlayOrigin.y()).blit();
-            drawManagedProviderTitleInfo(Minecraft.getMinecraft(), overlayOrigin.x(), overlayOrigin.y());
-            drawProviderDirectoryIcons(Minecraft.getMinecraft());
-            this.closeButton.drawButton(Minecraft.getMinecraft(), mouse.x(), mouse.y(), 0);
-            this.reloadButton.drawButton(Minecraft.getMinecraft(), mouse.x(), mouse.y(), 0);
+            Minecraft minecraft = Minecraft.getMinecraft();
+            drawManagedProviderTitleInfo(minecraft, overlayOrigin.x(), overlayOrigin.y());
+            drawProviderDirectoryIcons(minecraft);
+            this.closeButton.drawButton(minecraft, mouse.x(), mouse.y(), 0);
+            this.reloadButton.drawButton(minecraft, mouse.x(), mouse.y(), 0);
             for (GuiButton button : this.dynamicButtons) {
-                button.drawButton(Minecraft.getMinecraft(), mouse.x(), mouse.y(), 0);
+                button.drawButton(minecraft, mouse.x(), mouse.y(), 0);
             }
+            restoreGuiStateAfterTitleIcon();
             if (this.searchField.getVisible()) {
                 this.searchField.drawTextBox();
             }
@@ -457,6 +469,7 @@ public final class ProviderSelectionOverlay<C extends AEBaseContainer & IProvide
                 this.scrollbar.drawForegroundLayer(screenBounds, mouse);
             }
         } finally {
+            restoreGuiStateAfterTitleIcon();
             GlStateManager.popMatrix();
         }
     }

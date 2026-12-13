@@ -177,6 +177,10 @@ public final class PatternAccessSession<C extends AEBaseContainer & IPatternAcce
         if (container instanceof PatternProviderLogicHost host) {
             return getProviderLocation(host.getTileEntity(), null);
         }
+        TileEntity terminalTile = container.getTerminalBlockEntity();
+        if (terminalTile != null) {
+            return getProviderLocation(terminalTile, null);
+        }
         return null;
     }
 

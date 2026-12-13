@@ -1,5 +1,7 @@
 package ae2.client.gui;
 
+import java.util.Objects;
+
 /**
  * Shared GUI depth budget. Leave room for Forge listeners that add their own item-model depth.
  */
@@ -16,5 +18,13 @@ public final class GuiRenderLayers {
     public static final float TOOLTIP_IMAGE_TEXT = 560;
 
     private GuiRenderLayers() {
+    }
+
+    /**
+     * Isolates a floating overlay from depth values left behind by 3D slot items in the underlying GUI.
+     */
+    public static void prepareFloatingOverlayDepthLayer(Runnable clearDepthBuffer, Runnable restoreGuiState) {
+        Objects.requireNonNull(clearDepthBuffer, "clearDepthBuffer").run();
+        Objects.requireNonNull(restoreGuiState, "restoreGuiState").run();
     }
 }

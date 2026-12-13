@@ -15,13 +15,17 @@ public class ContainerRenamer extends AEBaseContainer {
     @GuiSync(1)
     private String initialName;
     @GuiSync(2)
-    private final boolean initialNameReady;
+    private boolean initialNameReady;
     private String pendingName;
 
     public ContainerRenamer(InventoryPlayer playerInventory, ICustomName host) {
-        super(playerInventory, host);
-        this.renamableHost = host;
-        this.initialName = getName(host.getCustomName());
+        this(playerInventory, host, host);
+    }
+
+    public ContainerRenamer(InventoryPlayer playerInventory, Object containerHost, ICustomName renamableHost) {
+        super(playerInventory, containerHost);
+        this.renamableHost = renamableHost;
+        this.initialName = getName(renamableHost.getCustomName());
         this.pendingName = this.initialName;
         this.initialNameReady = isServerSide();
         registerClientAction(ACTION_SET_NAME, String.class, this::setName);
@@ -63,7 +67,7 @@ public class ContainerRenamer extends AEBaseContainer {
         if (name != null && name.length() > MAX_CUSTOM_NAME_LENGTH) {
             return;
         }
-        this.initialName = name;
+        this.initialName = getName(name);
         this.renamableHost.setCustomNameFromRenamer(name);
     }
 }

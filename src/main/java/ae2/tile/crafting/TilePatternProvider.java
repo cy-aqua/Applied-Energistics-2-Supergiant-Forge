@@ -31,6 +31,7 @@ import ae2.helpers.patternprovider.PatternProviderCapacity;
 import ae2.helpers.patternprovider.PatternProviderLogic;
 import ae2.helpers.patternprovider.PatternProviderLogicHost;
 import ae2.items.tools.MemoryCardItem;
+import ae2.starmap.StarmapGrid;
 import ae2.tile.grid.AENetworkedTile;
 import ae2.util.SettingsFrom;
 import net.minecraft.block.state.IBlockState;
@@ -154,6 +155,15 @@ public class TilePatternProvider extends AENetworkedTile implements PatternProvi
                     this.onGridConnectableSidesChanged();
                 }
             }
+        }
+    }
+
+    @Override
+    public void onCustomNameChanged() {
+        super.onCustomNameChanged();
+        var grid = getGrid();
+        if (grid != null) {
+            grid.getService(StarmapGrid.class).providerRenamed(this.logic);
         }
     }
 
