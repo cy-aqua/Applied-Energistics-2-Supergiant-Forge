@@ -1,5 +1,6 @@
 package ae2.recipes.handlers;
 
+import ae2.core.AEConfig;
 import ae2.core.AppEng;
 import ae2.recipes.serializers.JsonRecipeUtils;
 import com.google.gson.Gson;
@@ -31,6 +32,9 @@ public final class FurnaceRecipeRegistry {
     }
 
     public static void register() {
+        if (!AEConfig.GENERAL.enableVanillaAeRecipes) {
+            return;
+        }
         ModContainer mod = Loader.instance().getIndexedModList().get(AppEng.MOD_ID);
         JsonContext ctx = new JsonContext(AppEng.MOD_ID);
         CraftingHelper.findFiles(mod, "assets/" + AppEng.MOD_ID + "/furnace_recipes", ignored -> true,

@@ -1,4 +1,7 @@
 {
+  "conditions": {
+    "vanilla_ae_recipes_enabled": "ae2.recipes.conditions.VanillaAeRecipesConditionFactory"
+  },
   "recipes": {
     "add_item_upgrade": "ae2.recipes.serializers.AddItemUpgradeRecipeFactory",
     "remove_item_upgrade": "ae2.recipes.serializers.RemoveItemUpgradeRecipeFactory",

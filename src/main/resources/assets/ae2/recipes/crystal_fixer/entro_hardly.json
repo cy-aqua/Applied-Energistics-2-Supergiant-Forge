@@ -1,4 +1,9 @@
 {
+  "conditions": [
+    {
+      "type": "ae2:vanilla_ae_recipes_enabled"
+    }
+  ],
   "type": "ae2:crystal_fixer",
   "chance": 7000,
   "fuel": {

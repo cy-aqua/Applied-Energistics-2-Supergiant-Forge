@@ -156,6 +156,10 @@ public class AEConfig {
         return GENERAL.blockUpdateLog;
     }
 
+    public boolean isVanillaAeRecipesEnabled() {
+        return GENERAL.enableVanillaAeRecipes;
+    }
+
     public boolean isChunkLoggerTraceEnabled() {
         return DEBUG.chunkLoggerTrace;
     }
@@ -736,6 +740,11 @@ public class AEConfig {
         @Config.Comment("Maximum size in bytes of a network amount query packet. Keys that would make the packet larger are not queried.")
         @Config.RangeInt(min = 1, max = 32768)
         public int networkAmountQueryPacketMaxBytes = 1024;
+
+        @Config.Name("enableVanillaAeRecipes")
+        @Config.Comment("启用原版 AE 科技树配方（压印器、充能器、水晶装配器、水晶修复器、原版熔炉与科技树合成）；整合包模式设为 false 时仅保留 B 类实用/机制配方，绝不取消物品与方块注册。")
+        @Config.RequiresMcRestart
+        public boolean enableVanillaAeRecipes = true;
     }
 
     public static class Debug {

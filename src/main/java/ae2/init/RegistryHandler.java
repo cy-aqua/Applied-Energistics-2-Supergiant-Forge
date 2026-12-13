@@ -1,6 +1,7 @@
 package ae2.init;
 
 import ae2.api.util.AEColor;
+import ae2.core.AEConfig;
 import ae2.core.Tags;
 import ae2.core.definitions.AEBlocks;
 import ae2.core.definitions.AEItems;
@@ -78,8 +79,10 @@ public final class RegistryHandler {
     @SubscribeEvent
     public static void registerRecipes(RegistryEvent.Register<IRecipe> event) {
         InitStorageCells.registerRecipes(event.getRegistry());
-        event.getRegistry().register(new MeteoriteCompassBeaconRecipe()
-            .setRegistryName(new ResourceLocation(Tags.MOD_ID, "tools/meteorite_compass_beacon")));
+        if (AEConfig.GENERAL.enableVanillaAeRecipes) {
+            event.getRegistry().register(new MeteoriteCompassBeaconRecipe()
+                .setRegistryName(new ResourceLocation(Tags.MOD_ID, "tools/meteorite_compass_beacon")));
+        }
         FurnaceRecipeRegistry.register();
     }
 

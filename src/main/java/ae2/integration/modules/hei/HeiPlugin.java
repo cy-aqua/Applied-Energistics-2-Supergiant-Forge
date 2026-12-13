@@ -78,7 +78,9 @@ public class HeiPlugin implements IModPlugin {
             recipes.add(new InscriberRecipeWrapper(recipe));
         }
         registry.addRecipes(recipes, InscriberRecipeCategory.UID);
-        registry.addRecipeCatalyst(AEBlocks.INSCRIBER.stack(), InscriberRecipeCategory.UID);
+        if (!recipes.isEmpty()) {
+            registry.addRecipeCatalyst(AEBlocks.INSCRIBER.stack(), InscriberRecipeCategory.UID);
+        }
     }
 
     private static void registerChargerRecipes(IModRegistry registry) {
@@ -87,8 +89,10 @@ public class HeiPlugin implements IModPlugin {
             recipes.add(new ChargerRecipeWrapper(recipe));
         }
         registry.addRecipes(recipes, ChargerRecipeCategory.UID);
-        registry.addRecipeCatalyst(AEBlocks.CHARGER.stack(), ChargerRecipeCategory.UID);
-        registry.addRecipeCatalyst(AEBlocks.CRANK.stack(), ChargerRecipeCategory.UID);
+        if (!recipes.isEmpty()) {
+            registry.addRecipeCatalyst(AEBlocks.CHARGER.stack(), ChargerRecipeCategory.UID);
+            registry.addRecipeCatalyst(AEBlocks.CRANK.stack(), ChargerRecipeCategory.UID);
+        }
     }
 
     private static void registerCrystalAssemblerRecipes(IModRegistry registry) {
@@ -97,7 +101,9 @@ public class HeiPlugin implements IModPlugin {
             recipes.add(new CrystalAssemblerRecipeWrapper(recipe));
         }
         registry.addRecipes(recipes, CrystalAssemblerRecipeCategory.UID);
-        registry.addRecipeCatalyst(AEBlocks.CRYSTAL_ASSEMBLER.stack(), CrystalAssemblerRecipeCategory.UID);
+        if (!recipes.isEmpty()) {
+            registry.addRecipeCatalyst(AEBlocks.CRYSTAL_ASSEMBLER.stack(), CrystalAssemblerRecipeCategory.UID);
+        }
     }
 
     private static void registerCrystalFixerRecipes(IModRegistry registry) {
@@ -106,7 +112,9 @@ public class HeiPlugin implements IModPlugin {
             recipes.add(new CrystalFixerRecipeWrapper(recipe));
         }
         registry.addRecipes(recipes, CrystalFixerRecipeCategory.UID);
-        registry.addRecipeCatalyst(AEBlocks.CRYSTAL_FIXER.stack(), CrystalFixerRecipeCategory.UID);
+        if (!recipes.isEmpty()) {
+            registry.addRecipeCatalyst(AEBlocks.CRYSTAL_FIXER.stack(), CrystalFixerRecipeCategory.UID);
+        }
     }
 
     private static void registerCondenserRecipes(IModRegistry registry) {
@@ -131,7 +139,9 @@ public class HeiPlugin implements IModPlugin {
             recipes.add(new TransformRecipeWrapper(recipe));
         }
         registry.addRecipes(recipes, TransformCategory.UID);
-        registry.addRecipeCatalyst(AEItems.CERTUS_QUARTZ_CRYSTAL_CHARGED.stack(), TransformCategory.UID);
+        if (AEConfig.GENERAL.enableVanillaAeRecipes) {
+            registry.addRecipeCatalyst(AEItems.CERTUS_QUARTZ_CRYSTAL_CHARGED.stack(), TransformCategory.UID);
+        }
     }
 
     private static void registerFacadeRecipes(IModRegistry registry) {
@@ -192,7 +202,7 @@ public class HeiPlugin implements IModPlugin {
         registry.addIngredientInfo(AEItems.CERTUS_QUARTZ_CRYSTAL.stack(), VanillaTypes.ITEM,
             GuiText.CertusQuartzObtain.getLocal());
 
-        if (AEConfig.instance().isSpawnPressesInMeteoritesEnabled()) {
+        if (AEConfig.GENERAL.enableVanillaAeRecipes && AEConfig.instance().isSpawnPressesInMeteoritesEnabled()) {
             String inWorldCraftingPresses = GuiText.inWorldCraftingPresses.getLocal();
             registry.addIngredientInfo(AEItems.LOGIC_PROCESSOR_PRESS.stack(), VanillaTypes.ITEM,
                 inWorldCraftingPresses);
