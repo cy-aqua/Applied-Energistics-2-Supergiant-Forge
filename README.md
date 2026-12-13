@@ -1,3 +1,5 @@
+**English** | [简体中文](README_zh.md)
+
 # Applied Energistics 2 Supergiant (Forge Edition)
 
 > **Fork Notice:** This repository (`cy-aqua/Applied-Energistics-2-Supergiant-Forge`) is a **Minecraft 1.12.2 Forge + GameFixerUpper (Java 21)** adaptation fork based on FormlessDragon's Cleanroom port (`Applied-Energistics-2-Supergiant`) and upstream [AppliedEnergistics/Applied-Energistics-2](https://github.com/AppliedEnergistics/Applied-Energistics-2). Licensed under **LGPL-3.0** (see [License](#license) and [LICENSE](LICENSE)).
