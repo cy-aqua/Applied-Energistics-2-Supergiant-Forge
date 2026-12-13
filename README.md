@@ -1,4 +1,23 @@
-# Applied Energistics 2 Supergiant
+# Applied Energistics 2 Supergiant (Forge Edition)
+
+> **Fork Notice:** This repository (`cy-aqua/Applied-Energistics-2-Supergiant-Forge`) is a **Minecraft 1.12.2 Forge + GameFixerUpper (Java 21)** adaptation fork based on FormlessDragon's Cleanroom port (`Applied-Energistics-2-Supergiant`) and upstream [AppliedEnergistics/Applied-Energistics-2](https://github.com/AppliedEnergistics/Applied-Energistics-2). Licensed under **LGPL-3.0** (see [License](#license) and [LICENSE](LICENSE)).
+>
+> **Runtime Requirements:** Minecraft 1.12.2 + Forge `14.23.5.2860` + **Java 21** + **MixinBooter** + **GameFixerUpper**.
+>
+> **Standalone Installation:** This mod has **zero hard mod dependencies** (no GTCEu/GTLiteCore/AppliedCompatibility required) and can be installed standalone. When pairing with mods that depend on legacy `appliedenergistics2` / AE2-UEL APIs (such as GTCEu or GTLiteCore), install [AppliedCompatibility (Forge Edition)](https://github.com/cy-aqua/AppliedCompatibility-Forge) alongside it.
+>
+> **Note:** The runtime mod ID (`ae2`) is intentionally preserved for full world and addon compatibility.
+
+## Key Forge Edition Additions & Fixes
+
+- **Forge 1.12.2 + Java 21 / GameFixerUpper Runtime:** Full adaptation from Cleanroom to Forge `14.23.5.2860` + GameFixerUpper, bundling relocated `ae2.shadow.fastutil` 8.x inside the production `-all` shadow jar.
+- **GregTech CEu EU P2P Tunnel:** Native reflective `IEnergyContainer` support with 5% fixed voltage loss, multi-output routing, per-tunnel re-entrancy protection, and conditional IC2 EU P2P suppression when IC2 is absent.
+- **Modpack Recipe Switch (`enableVanillaAeRecipes`):** Added `AEConfig.GENERAL.enableVanillaAeRecipes` (default `true`) with A/B recipe isolation—modpacks can cleanly disable vanilla AE2 tech-tree recipes while preserving all item/block IDs and keeping utility/mechanic recipes active.
+- **UI & Terminal Fixes:** Fixed Pattern Provider selection modal Z-level/depth overlap, UTF-8 / Chinese display & Quartz Cutting Knife renaming on Pattern Providers, and offline terminal/crafting stability.
+
+---
+
+# Applied Energistics 2 Supergiant (Upstream Notes)
 
 Applied Energistics 2 is a Minecraft mod about Matter, Energy and using them to conquer the world.
 
