@@ -29,6 +29,7 @@ import ae2.api.storage.cells.IStackTooltipDataProvider;
 import ae2.client.Point;
 import ae2.client.gui.implementations.AESubGui;
 import ae2.client.gui.me.common.StackSizeRenderer;
+import ae2.client.gui.me.items.WirelessUniversalTerminalSelectorWindow;
 import ae2.client.gui.style.BackgroundGenerator;
 import ae2.client.gui.style.Blitter;
 import ae2.client.gui.style.GeneratedBackground;
@@ -62,11 +63,13 @@ import ae2.core.network.serverbound.CycleWirelessTerminalPacket;
 import ae2.core.network.serverbound.InventoryActionPacket;
 import ae2.core.network.serverbound.SwapSlotsPacket;
 import ae2.helpers.InventoryAction;
+import ae2.helpers.WirelessTerminalGuiHost;
 import ae2.integration.Integrations;
 import ae2.integration.modules.hei.target.FakeSlotTarget;
 import ae2.integration.modules.hei.target.HeiGhostTargetSupport;
 import ae2.integration.modules.hei.target.TextFieldTarget;
 import ae2.items.tools.powered.WirelessUniversalTerminalItem;
+import ae2.util.CollectionLoops;
 import ae2.util.EmptyArrays;
 import com.google.common.base.Stopwatch;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
@@ -266,7 +269,7 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
     /**
      * Mouse and slot coordinates are relative to the same GUI surface.
      */
-    public static boolean isMouseOverSlot(Slot slot, int x, int y) {
+    public static boolean isMouseOverSlotR(Slot slot, int x, int y) {
         int width = 16;
         int height = 16;
         if (slot instanceof ResizableSlot resizableSlot) {
@@ -283,6 +286,15 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
     protected final <B extends GuiButton> B addToLeftToolbar(B button) {
         this.verticalToolbar.add(button);
         return button;
+    }
+
+    protected final void addWirelessUniversalTerminalButton() {
+        if (this.container.getItemGuiHost() instanceof WirelessTerminalGuiHost<?> host
+            && host.getItem() instanceof WirelessUniversalTerminalItem universal) {
+            var selector = new WirelessUniversalTerminalSelectorWindow(this, host, universal);
+            this.widgets.add("wirelessUniversalTerminalSelector", selector);
+            addToLeftToolbar(selector.getToggleButton());
+        }
     }
 
     protected final Rectangle getLeftToolbarBounds() {
@@ -342,8 +354,9 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
         }
 
         List<Slot> slots = container.getSlots(semantic);
-        for (int i = 0; i < slots.size(); i++) {
-            Slot slot = slots.get(i);
+        Object[] elements = slots instanceof ObjectArrayList<?> list ? list.elements() : null;
+        for (int i = 0, size = slots.size(); i < size; i++) {
+            Slot slot = elements != null ? (Slot) elements[i] : slots.get(i);
             if (slot instanceof ResizableSlot resizableSlot) {
                 WidgetStyle widgetStyle = style.getWidget(resizableSlot.getStyleId());
                 Point pos = widgetStyle.resolve(getBounds(false));
@@ -413,7 +426,7 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
             renderHoveredToolTip(mouseX, mouseY);
         }
         if (!renderSelectionPopupTooltip(mouseX, mouseY) && !modalSelectionPopup) {
-            renderWidgetTooltip(mouseX, mouseY);
+            renderWidgetTooltip(mouseX, mouseY, realMousePos);
         }
         renderDebugGuiOverlays();
     }
@@ -469,17 +482,11 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
         return false;
     }
 
-    private void renderWidgetTooltip(int mouseX, int mouseY) {
-        Point mousePos = getMousePoint(mouseX, mouseY);
+    private void renderWidgetTooltip(int mouseX, int mouseY, Point mousePos) {
+        // drawScreen already excluded widget hits when it resolved the hovered slot.
         if (this.hoveredSlot != null
             && !this.hoveredSlot.getStack().isEmpty()
             && widgets.isInCompositeWidgetBounds(mousePos)) {
-            return;
-        }
-
-        if (widgets.hitTest(mousePos)
-            && this.hoveredSlot != null
-            && !this.hoveredSlot.getStack().isEmpty()) {
             return;
         }
 
@@ -491,7 +498,7 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
             return;
         }
 
-        Tooltip tooltip = widgets.getTooltip(mouseX - guiLeft, mouseY - guiTop);
+        Tooltip tooltip = widgets.getTooltip(mousePos.x(), mousePos.y());
         if (tooltip != null && !tooltip.content().isEmpty()) {
             drawTooltip(mouseX, mouseY, tooltip.content());
         }
@@ -1194,7 +1201,7 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
             }
         }
 
-        if (widgets.onMouseDown(getMousePoint(mouseX, mouseY), mouseButton)) {
+        if (widgets.onMouseDown(mousePos, mouseButton)) {
             return;
         }
         super.mouseClicked(mouseX, mouseY, mouseButton);
@@ -1240,41 +1247,13 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
 
     @Nullable
     private GuiTextField findTextFieldAt(int mouseX, int mouseY) {
-        var l = this.widgets.getTextFields();
-        if (l instanceof RandomAccess && l instanceof List<? extends GuiTextField> list) {
-            for (var i = 0; i < list.size(); i++) {
-                var textField = list.get(i);
-                if (isClickedTextField(textField, mouseX, mouseY)) {
-                    return textField;
-                }
-            }
-        } else if (!l.isEmpty()) {
-            for (var textField : l) {
-                if (isClickedTextField(textField, mouseX, mouseY)) {
-                    return textField;
-                }
-            }
+        var field = CollectionLoops.findFirst(this.widgets.getTextFields(),
+            input -> isClickedTextField(input, mouseX, mouseY)).orElse(null);
+        if (field == null && this instanceof ITextFieldGui textFieldGui) {
+            return CollectionLoops.findFirst(textFieldGui.getTextFields(),
+                input -> isClickedTextField(input, mouseX, mouseY)).orElse(null);
         }
-
-        if (this instanceof ITextFieldGui textFieldGui) {
-            l = textFieldGui.getTextFields();
-            if (l instanceof RandomAccess && l instanceof List<? extends GuiTextField> list) {
-                for (var i = 0; i < list.size(); i++) {
-                    var textField = list.get(i);
-                    if (isClickedTextField(textField, mouseX, mouseY)) {
-                        return textField;
-                    }
-                }
-            } else if (!l.isEmpty()) {
-                for (var textField : l) {
-                    if (isClickedTextField(textField, mouseX, mouseY)) {
-                        return textField;
-                    }
-                }
-            }
-        }
-
-        return null;
+        return field;
     }
 
     public WidgetContainer getWidgets() {
@@ -1296,13 +1275,12 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
 
     @Override
     protected void mouseClickMove(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
-        Slot slot = findSlot(mouseX, mouseY);
         if (widgets.onMouseDrag(getMousePoint(mouseX, mouseY), clickedMouseButton)) {
             return;
         }
 
         ItemStack carried = this.playerInventory.getItemStack();
-        if (slot instanceof FakeSlot && !carried.isEmpty()) {
+        if (!carried.isEmpty() && findSlot(mouseX, mouseY) instanceof FakeSlot slot) {
             this.drag_click.add(slot);
             if (this.drag_click.size() > 1) {
                 for (Slot draggedSlot : this.drag_click) {
@@ -1467,7 +1445,16 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
 
     @Nullable
     protected Slot findSlot(int mouseX, int mouseY) {
-        for (Slot slot : this.getInventorySlots()) {
+        var slots = getInventorySlots();
+        if (slots instanceof RandomAccess) {
+            Object[] elements = slots instanceof ObjectArrayList<?> list ? list.elements() : null;
+            for (int i = 0, size = slots.size(); i < size; i++) {
+                Slot slot = elements != null ? (Slot) elements[i] : slots.get(i);
+                if (isSlotVisible(slot) && isHovering(slot, mouseX, mouseY)) return slot;
+            }
+            return null;
+        }
+        for (Slot slot : slots) {
             if (isSlotVisible(slot) && isHovering(slot, mouseX, mouseY)) {
                 return slot;
             }
@@ -1488,7 +1475,7 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
     }
 
     protected boolean isHovering(Slot slot, int mouseX, int mouseY) {
-        return isMouseOverSlot(slot, mouseX - guiLeft, mouseY - guiTop);
+        return isMouseOverSlotR(slot, mouseX - guiLeft, mouseY - guiTop);
     }
 
     @Override
@@ -1772,7 +1759,7 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
 
         var slots = getHEISlots(ingredient);
         if (slots instanceof RandomAccess && slots instanceof List<? extends Slot> list) {
-            for (var i = 0; i < list.size(); i++) {
+            for (int i = 0, size = list.size(); i < size; i++) {
                 var slot = list.get(i);
                 if (!(slot instanceof FakeSlot fakeSlot) || !fakeSlot.isEnabled()) {
                     continue;
@@ -1783,7 +1770,7 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
                     targets.add(new FakeSlotTarget<>(this, fakeSlot));
                 }
             }
-        } else if (!slots.isEmpty()) {
+        } else {
             for (var slot : slots) {
                 if (!(slot instanceof FakeSlot fakeSlot) || !fakeSlot.isEnabled()) {
                     continue;
@@ -1799,13 +1786,13 @@ public abstract class AEBaseGui<T extends AEBaseContainer> extends GuiContainer 
         if (this instanceof ITextFieldGui textFieldGui) {
             var l = textFieldGui.getTextFields();
             if (l instanceof RandomAccess && l instanceof List<? extends GuiTextField> list) {
-                for (var i = 0; i < list.size(); i++) {
+                for (int i = 0, size = list.size(); i < size; i++) {
                     var field = list.get(i);
                     if (field.getVisible()) {
                         targets.add(new TextFieldTarget<>(this, field));
                     }
                 }
-            } else if (!l.isEmpty()) {
+            } else {
                 for (var field : l) {
                     if (field.getVisible()) {
                         targets.add(new TextFieldTarget<>(this, field));

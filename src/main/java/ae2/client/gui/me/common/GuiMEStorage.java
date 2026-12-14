@@ -40,7 +40,6 @@ import ae2.client.Point;
 import ae2.client.gui.AEBaseGui;
 import ae2.client.gui.GuiRenderLayers;
 import ae2.client.gui.Icon;
-import ae2.client.gui.me.items.WirelessUniversalTerminalSelectorWindow;
 import ae2.client.gui.style.GuiStyle;
 import ae2.client.gui.style.TerminalStyle;
 import ae2.client.gui.widgets.AETextField;
@@ -48,7 +47,6 @@ import ae2.client.gui.widgets.ActionButton;
 import ae2.client.gui.widgets.ISortSource;
 import ae2.client.gui.widgets.ITextFieldGui;
 import ae2.client.gui.widgets.IconButton;
-import ae2.client.gui.widgets.ItemStackButton;
 import ae2.client.gui.widgets.PortableCellPickupFilterButton;
 import ae2.client.gui.widgets.Scrollbar;
 import ae2.client.gui.widgets.SettingToggleButton;
@@ -71,7 +69,6 @@ import ae2.core.network.serverbound.ConfigValueServerPacket;
 import ae2.core.network.serverbound.InventoryActionPacket;
 import ae2.core.network.serverbound.SwitchGuisPacket;
 import ae2.helpers.InventoryAction;
-import ae2.helpers.WirelessTerminalGuiHost;
 import ae2.integration.Integrations;
 import ae2.integration.abstraction.ItemListMod;
 import ae2.integration.modules.hei.target.HeiGhostTargetSupport;
@@ -79,7 +76,6 @@ import ae2.integration.modules.hei.target.ManualPinTarget;
 import ae2.items.contents.PortableCellGuiHost;
 import ae2.items.storage.ViewCellItem;
 import ae2.items.tools.powered.PortableCellItem;
-import ae2.items.tools.powered.WirelessUniversalTerminalItem;
 import ae2.text.TextComponentItemStack;
 import ae2.util.Platform;
 import ae2.util.prioritylist.IPartitionList;
@@ -136,7 +132,8 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
     private final SettingToggleButton<ViewItems> viewModeToggle;
     private final SettingToggleButton<SortDir> sortDirToggle;
     private final ToggleButton displayFreezeButton;
-    private String searchText = "";
+    private int lastShownCount = -1;
+    private int lastEntryCount = -1;
     private int rows;
     private boolean displayFrozen;
     private boolean needsViewUpdate = false;
@@ -157,10 +154,7 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
         this.scrollbar = widgets.addScrollBar("scrollbar", Scrollbar.BIG);
         this.repo = new Repo(scrollbar, this);
         this.gridInteraction = new TerminalGridInteraction(container, repo, this::canInteractWithRepo,
-            this::isViewOnlyCraftable, () -> {
-            repo.updateView();
-            updateScrollbar();
-        });
+            this::isViewOnlyCraftable, repo::updateView);
         this.repo.setRowSize(this.terminalStyle.getSlotsPerRow());
         this.repo.setTerminalRows(this.rows);
         this.repo.setEnabled(canInteractWithRepo());
@@ -377,7 +371,6 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
         if (this.needsViewUpdate) {
             this.needsViewUpdate = false;
             this.repo.updateView();
-            this.updateScrollbar();
         }
 
         super.updateScreen();
@@ -430,22 +423,6 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
         InitNetwork.sendToServer(SwitchGuisPacket.openSubGui(GuiIds.GuiKey.PORTABLE_CELL_PICKUP_FILTER));
     }
 
-    private void addWirelessUniversalTerminalButton() {
-        if (!(this.container.getHost() instanceof WirelessTerminalGuiHost<?> wirelessHost)) {
-            return;
-        }
-        ItemStack stack = wirelessHost.getItemStack();
-        if (!(stack.getItem() instanceof WirelessUniversalTerminalItem)) {
-            return;
-        }
-        WirelessUniversalTerminalSelectorWindow selector = new WirelessUniversalTerminalSelectorWindow(this);
-        this.widgets.add("wirelessUniversalTerminalSelector", selector);
-        this.addToLeftToolbar(new ItemStackButton(
-            () -> wirelessHost.getTerminalItem().getWirelessTerminalDefinition().icon(wirelessHost.getTerminalItem()),
-            GuiText.WirelessTerminalSelector.text(),
-            selector::toggle));
-    }
-
     private void showCraftingStatus() {
         InitNetwork.sendToServer(SwitchGuisPacket.openSubGui(GuiIds.GuiKey.CRAFTING_STATUS));
     }
@@ -463,7 +440,6 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
     private void setSearchText(String searchText) {
         this.repo.setSearchString(searchText);
         this.repo.updateView();
-        updateScrollbar();
     }
 
     @Override
@@ -481,11 +457,10 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
     }
 
     void onCloseTerminalSettings() {
-        this.repo.updateView();
-        updateScrollbar();
+        String previousSearch = this.repo.getSearchString();
         updateSearch();
-        if (!isExternalSearchActive()) {
-            setSearchText(this.searchField.getText());
+        if (previousSearch.equals(this.repo.getSearchString())) {
+            this.repo.updateView();
         }
     }
 
@@ -501,12 +476,11 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
 
             int allEntries = this.repo.getAllEntries().size();
             int visibleEntries = this.repo.size();
-            if (allEntries != visibleEntries) {
-                setTextHidden(TEXT_ID_ENTRIES_SHOWN, false);
-                setTextContent(TEXT_ID_ENTRIES_SHOWN,
-                    new TextComponentString(visibleEntries + " / " + allEntries));
-            } else {
-                setTextHidden(TEXT_ID_ENTRIES_SHOWN, true);
+            setTextHidden(TEXT_ID_ENTRIES_SHOWN, allEntries == visibleEntries);
+            if (allEntries != visibleEntries && (allEntries != this.lastEntryCount || visibleEntries != this.lastShownCount)) {
+                this.lastEntryCount = allEntries;
+                this.lastShownCount = visibleEntries;
+                setTextContent(TEXT_ID_ENTRIES_SHOWN, new TextComponentString(visibleEntries + " / " + allEntries));
             }
             return;
         }
@@ -515,8 +489,7 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
         setTextHidden(TEXT_ID_ENTRIES_SHOWN, true);
 
         String text = this.searchField.getText();
-        if (!this.searchText.equals(text)) {
-            this.searchText = text;
+        if (!this.repo.getSearchString().equals(text)) {
             setSearchText(text);
         }
 
@@ -527,7 +500,6 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
                 String externalSearchText = ItemListMod.getSearchText();
                 if (!Objects.equals(externalSearchText, this.searchField.getText())) {
                     this.searchField.setText(externalSearchText);
-                    this.searchText = externalSearchText;
                     setSearchText(externalSearchText);
                 }
             }
@@ -595,7 +567,6 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
         int slotsPerPage = Math.max(1, normalRows / 6);
         this.scrollbar.setHeight(this.rows * 18);
         this.scrollbar.setRange(0, scrollRows, slotsPerPage);
-        setTextContent(TEXT_ID_ENTRIES_SHOWN, new TextComponentString(Integer.toString(this.repo.size())));
     }
 
     @Override
@@ -988,13 +959,11 @@ public class GuiMEStorage<C extends ContainerMEStorage> extends AEBaseGui<C> imp
         this.configSrc.putSetting(btn.getSetting(), nextValue);
         InitNetwork.sendToServer(new ConfigValueServerPacket(this.container.windowId, btn.getSetting(), nextValue));
         this.repo.updateView();
-        updateScrollbar();
     }
 
     private void cycleVisibleKeyTypes() {
         cycleVisibleKeyTypes(this.container);
         this.repo.updateView();
-        updateScrollbar();
     }
 
     @Override
