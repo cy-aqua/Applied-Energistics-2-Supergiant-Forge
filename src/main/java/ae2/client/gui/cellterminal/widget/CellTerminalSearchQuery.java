@@ -20,6 +20,7 @@ package ae2.client.gui.cellterminal.widget;
 
 import ae2.api.config.CellTerminalSearchMode;
 import ae2.core.AELog;
+import ae2.util.PinyinSearchSupport;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 
 import java.util.List;
@@ -162,7 +163,7 @@ public final class CellTerminalSearchQuery {
                 : actual.equals(expected);
             case CONTAINS -> hasWildcards(expected)
                 ? wildcardPattern(expected, true).matcher(actual).matches()
-                : actual.contains(expected);
+                : PinyinSearchSupport.contains(actual, expected);
             case NOT_EQUALS -> !compareSingleString(actual, Operator.EQUALS, expected);
             default -> false;
         };
@@ -308,7 +309,7 @@ public final class CellTerminalSearchQuery {
             }
             boolean matched = false;
             for (String candidate : source.getValues(term.field())) {
-                if (normalizeValue(candidate).contains(term.value())) {
+                if (PinyinSearchSupport.contains(normalizeValue(candidate), term.value())) {
                     matched = true;
                     break;
                 }

@@ -3,6 +3,7 @@ package ae2.client.gui.me.search;
 import ae2.api.client.AEKeyRendering;
 import ae2.api.stacks.AEKey;
 import ae2.core.AEConfig;
+import ae2.util.PinyinSearchSupport;
 import ae2.util.Platform;
 import net.minecraft.util.text.ITextComponent;
 import net.minecraft.util.text.TextFormatting;
@@ -29,7 +30,7 @@ final class TooltipsSearchPredicate implements Predicate<AEKey> {
     @Override
     public boolean test(AEKey what) {
         String tooltipText = getTooltipText(what);
-        return tooltipText.contains(tooltip);
+        return PinyinSearchSupport.contains(tooltipText, tooltip);
     }
 
     private String getTooltipText(AEKey what) {

@@ -7,6 +7,7 @@ import ae2.core.AEConfig;
 import ae2.core.network.StarmapWindowMessage;
 import ae2.starmap.StarmapGrid;
 import ae2.starmap.StarmapWire;
+import ae2.util.MockPinyin;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.init.Bootstrap;
@@ -182,6 +183,16 @@ class StarmapChartTest {
         float middle = StarmapChart.ambientOpacity(240 * 240, 240);
         float distant = StarmapChart.ambientOpacity(1e12, 240);
         assertTrue(near > middle && middle > distant && distant >= .30f);
+    }
+
+    @Test
+    void providerPinyinUsesClientMatcher() throws Exception {
+        var names = new ObjectArrayList<>(List.of("forge", "\u5316\u5b66"));
+        try (var ignored = new MockPinyin()) {
+            assertTrue(StarmapChart.matchesProvider(names, "huaxue"));
+            assertTrue(StarmapChart.matchesProvider(names, "forge"));
+            assertFalse(StarmapChart.matchesProvider(names, "td"));
+        }
     }
 
     @Test

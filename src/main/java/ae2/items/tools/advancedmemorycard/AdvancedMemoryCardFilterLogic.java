@@ -1,6 +1,7 @@
 package ae2.items.tools.advancedmemorycard;
 
 import ae2.api.config.AdvancedMemoryCardStatusFilter;
+import ae2.util.PinyinSearchSupport;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.util.ResourceLocation;
 
@@ -67,7 +68,7 @@ public final class AdvancedMemoryCardFilterLogic {
         }
 
         String visibleName = Objects.requireNonNull(visibleNameResolver.apply(entry), "visibleName").toLowerCase(Locale.ROOT);
-        if (visibleName.contains(searchText)) {
+        if (PinyinSearchSupport.contains(visibleName, searchText)) {
             return true;
         }
 

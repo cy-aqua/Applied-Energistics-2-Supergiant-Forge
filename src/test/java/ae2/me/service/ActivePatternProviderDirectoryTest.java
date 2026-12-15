@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -184,6 +185,7 @@ class ActivePatternProviderDirectoryTest {
 
         var mappingData = new ae2.core.worlddata.PatternProviderMappingData();
         assertTrue(ActivePatternProviderDirectory.matchesDirectoryQuery(descriptor, mappingData, "化学反应釜"));
+        assertFalse(ActivePatternProviderDirectory.matchesDirectoryQuery(descriptor, mappingData, "huaxue"));
         var pageEntry = ActivePatternProviderDirectory.createDirectoryPageEntry(1L, descriptor, mappingData, "化学");
         assertEquals("ME样板总成-化学反应釜", pageEntry.providerName());
 

@@ -1,5 +1,6 @@
 package ae2.client.gui.widgets;
 
+import ae2.util.PinyinSearchSupport;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Locale;
@@ -27,6 +28,6 @@ public final class CraftingCpuSearch {
 
     private static boolean matchesTerm(String haystack, String term) {
         String normalizedTerm = term.trim();
-        return !normalizedTerm.isEmpty() && haystack.contains(normalizedTerm);
+        return !normalizedTerm.isEmpty() && PinyinSearchSupport.contains(haystack, normalizedTerm);
     }
 }

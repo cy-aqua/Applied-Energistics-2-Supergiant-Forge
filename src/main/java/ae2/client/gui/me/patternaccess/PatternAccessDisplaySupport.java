@@ -5,6 +5,7 @@ import ae2.api.crafting.PatternDetailsHelper;
 import ae2.api.implementations.blockentities.PatternContainerGroup;
 import ae2.api.stacks.GenericStack;
 import ae2.core.AELog;
+import ae2.util.PinyinSearchSupport;
 import com.google.common.collect.HashMultimap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
@@ -261,7 +262,7 @@ final class PatternAccessDisplaySupport {
 
     private boolean matchesSearch(PatternContainerEntry entry, String groupFilter, String inputFilter,
                                   String outputFilter) {
-        if (!groupFilter.isEmpty() && !entry.getSearchName().contains(groupFilter)) {
+        if (!groupFilter.isEmpty() && !PinyinSearchSupport.contains(entry.getSearchName(), groupFilter)) {
             return false;
         }
 
@@ -293,7 +294,7 @@ final class PatternAccessDisplaySupport {
             return true;
         }
         PatternSearchData searchData = this.patternSearchText.computeIfAbsent(stack, this::getPatternSearchText);
-        return searchData.inputs().contains(inputFilter);
+        return PinyinSearchSupport.contains(searchData.inputs(), inputFilter);
     }
 
     private boolean stackMatchesOutputFilter(ItemStack stack, String outputFilter) {
@@ -304,7 +305,7 @@ final class PatternAccessDisplaySupport {
             return true;
         }
         PatternSearchData searchData = this.patternSearchText.computeIfAbsent(stack, this::getPatternSearchText);
-        return searchData.outputs().contains(outputFilter);
+        return PinyinSearchSupport.contains(searchData.outputs(), outputFilter);
     }
 
     private PatternSearchData getPatternSearchText(ItemStack stack) {

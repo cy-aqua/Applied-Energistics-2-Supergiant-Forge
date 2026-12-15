@@ -1,6 +1,7 @@
 package ae2.client.gui.me.search;
 
 import ae2.api.stacks.AEKey;
+import ae2.util.PinyinSearchSupport;
 
 import java.util.Locale;
 import java.util.function.Predicate;
@@ -15,6 +16,6 @@ final class NameSearchPredicate implements Predicate<AEKey> {
     @Override
     public boolean test(AEKey what) {
         String displayName = what.getDisplayName().getFormattedText();
-        return displayName.toLowerCase(Locale.ROOT).contains(term);
+        return PinyinSearchSupport.contains(displayName.toLowerCase(Locale.ROOT), term);
     }
 }

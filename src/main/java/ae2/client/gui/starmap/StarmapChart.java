@@ -9,6 +9,7 @@ import ae2.client.gui.me.search.AEKeySearch;
 import ae2.container.me.starmap.StarmapSessionRows;
 import ae2.starmap.StarmapWire;
 import ae2.util.ListIteration;
+import ae2.util.PinyinSearchSupport;
 import com.google.common.hash.Hashing;
 import it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Object2BooleanOpenHashMap;
@@ -734,16 +735,16 @@ public final class StarmapChart {
 
     private void match(Node node) {
         node.matched = searchReady && searching() && node.visible && !node.material() && !node.inactive()
-            && (providerSearch.isEmpty() || matchesProvider(node))
+            && (providerSearch.isEmpty() || matchesProvider(node.providers, providerSearch))
             && (inputSearch.isEmpty() || anyMatch(testInput, inputHits, node.searchInputs))
             && (outputSearch.isEmpty() || anyMatch(testOutput, outputHits, node.searchOutputs));
         if (node.matched) matches.add(node);
     }
 
-    private boolean matchesProvider(Node node) {
-        Object[] names = node.providers.elements();
-        for (int i = 0, size = node.providers.size(); i < size; i++) {
-            if (((String) names[i]).contains(providerSearch)) return true;
+    static boolean matchesProvider(ObjectArrayList<String> providers, String providerSearch) {
+        Object[] names = providers.elements();
+        for (int i = 0, size = providers.size(); i < size; i++) {
+            if (PinyinSearchSupport.contains((String) names[i], providerSearch)) return true;
         }
         return false;
     }

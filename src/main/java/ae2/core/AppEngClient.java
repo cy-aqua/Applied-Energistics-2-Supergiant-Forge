@@ -98,6 +98,7 @@ import ae2.tile.storage.TileMEChest;
 import ae2.tile.storage.TileSkyChest;
 import ae2.tile.storage.TileSkyStoneTank;
 import ae2.util.MouseHelper;
+import ae2.util.PinyinSearchSupport;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.util.math.BlockPos;
@@ -165,6 +166,7 @@ public final class AppEngClient extends AppEngServer {
 
     @Override
     public void init(FMLInitializationEvent event) {
+        PinyinSearchSupport.enableClient();
         Icon.invalidate();
         InitGuis.init();
         InitBlockColors.init();

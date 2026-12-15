@@ -19,6 +19,7 @@ import ae2.core.AEConfig;
 import ae2.core.localization.GuiText;
 import ae2.helpers.WirelessTerminalGuiHost;
 import ae2.tile.crafting.requester.Request;
+import ae2.util.PinyinSearchSupport;
 import com.google.common.collect.HashMultimap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -76,7 +77,8 @@ public class GuiRequesterTerm extends AbstractGuiRequester<ContainerRequesterTer
     }
 
     private static boolean keyMatchesSearchQuery(@Nullable AEKey key, String searchTerm) {
-        return key != null && key.getDisplayName().getFormattedText().toLowerCase(Locale.ROOT).contains(searchTerm);
+        return key != null && PinyinSearchSupport.contains(
+            key.getDisplayName().getFormattedText().toLowerCase(Locale.ROOT), searchTerm);
     }
 
     @Override
@@ -141,7 +143,7 @@ public class GuiRequesterTerm extends AbstractGuiRequester<ContainerRequesterTer
 
         for (ClientRequester requester : this.byId.values()) {
             String name = requesterDisplayName(requester);
-            boolean found = searchQuery.isEmpty() || name.toLowerCase(Locale.ROOT).contains(searchQuery);
+            boolean found = searchQuery.isEmpty() || PinyinSearchSupport.contains(name.toLowerCase(Locale.ROOT), searchQuery);
             if (!found) {
                 for (int i = 0; i < requester.getRequests().size(); i++) {
                     found = keyMatchesSearchQuery(requester.getRequests().get(i).getKey(), searchQuery);

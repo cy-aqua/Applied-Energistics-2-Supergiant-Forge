@@ -1,6 +1,7 @@
 package ae2.client.gui.me.search;
 
 import ae2.api.stacks.AEKey;
+import ae2.util.PinyinSearchSupport;
 import ae2.util.Platform;
 
 import java.util.Locale;
@@ -24,8 +25,10 @@ final class ModSearchPredicate implements Predicate<AEKey> {
             return true;
         }
 
-        String modName = Platform.getModName(modId);
-        modName = normalize(modName);
-        return modName.contains(term);
+        return matchesDisplayName(Platform.getModName(modId));
+    }
+
+    boolean matchesDisplayName(String modName) {
+        return PinyinSearchSupport.contains(normalize(modName), term);
     }
 }
