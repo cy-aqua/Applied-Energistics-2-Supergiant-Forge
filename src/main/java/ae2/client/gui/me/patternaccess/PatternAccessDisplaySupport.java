@@ -287,22 +287,16 @@ final class PatternAccessDisplaySupport {
     }
 
     private boolean stackMatchesInputFilter(ItemStack stack, String inputFilter) {
-        if (stack.isEmpty()) {
+        if (stack.isEmpty() || inputFilter.isEmpty()) {
             return false;
-        }
-        if (inputFilter.isEmpty()) {
-            return true;
         }
         PatternSearchData searchData = this.patternSearchText.computeIfAbsent(stack, this::getPatternSearchText);
         return PinyinSearchSupport.contains(searchData.inputs(), inputFilter);
     }
 
     private boolean stackMatchesOutputFilter(ItemStack stack, String outputFilter) {
-        if (stack.isEmpty()) {
+        if (stack.isEmpty() || outputFilter.isEmpty()) {
             return false;
-        }
-        if (outputFilter.isEmpty()) {
-            return true;
         }
         PatternSearchData searchData = this.patternSearchText.computeIfAbsent(stack, this::getPatternSearchText);
         return PinyinSearchSupport.contains(searchData.outputs(), outputFilter);

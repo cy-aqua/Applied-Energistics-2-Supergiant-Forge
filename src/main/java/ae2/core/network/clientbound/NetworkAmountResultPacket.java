@@ -17,6 +17,7 @@ public class NetworkAmountResultPacket extends ClientboundPacket {
     private AEKey key;
     private long amount;
     private boolean craftable;
+    private boolean useNBT;
 
     public NetworkAmountResultPacket() {
     }
@@ -26,6 +27,11 @@ public class NetworkAmountResultPacket extends ClientboundPacket {
     }
 
     public NetworkAmountResultPacket(AEKey what, long amount, boolean craftable) {
+        this(what, amount, craftable, true);
+    }
+
+    public NetworkAmountResultPacket(AEKey what, long amount, boolean craftable, boolean useNBT) {
+        this.useNBT = useNBT;
         this.key = what;
         this.amount = amount;
         this.craftable = craftable;
@@ -37,6 +43,7 @@ public class NetworkAmountResultPacket extends ClientboundPacket {
         this.key = AEKey.readKey(packetBuffer);
         this.amount = packetBuffer.readLong();
         this.craftable = packetBuffer.readBoolean();
+        this.useNBT = !packetBuffer.isReadable() || packetBuffer.readBoolean();
     }
 
     @Override
@@ -45,6 +52,7 @@ public class NetworkAmountResultPacket extends ClientboundPacket {
         AEKey.writeKey(packetBuffer, this.key);
         packetBuffer.writeLong(this.amount);
         packetBuffer.writeBoolean(this.craftable);
+        packetBuffer.writeBoolean(this.useNBT);
     }
 
     @Override
@@ -53,6 +61,6 @@ public class NetworkAmountResultPacket extends ClientboundPacket {
             return;
         }
 
-        NetworkAmount.acceptAmountResult(this.key, this.amount, this.craftable);
+        NetworkAmount.acceptAmountResult(this.key, this.amount, this.craftable, this.useNBT);
     }
 }

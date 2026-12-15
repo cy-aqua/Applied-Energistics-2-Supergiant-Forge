@@ -146,6 +146,12 @@ public class ExportBusPart extends IOBusPart implements ICraftingForceStartReque
         return exportStrategy;
     }
 
+    static void chargeTransfer(StackTransferContext context, long moved, long transferFactor) {
+        if (moved > 0) {
+            context.reduceOperationsRemaining(Math.max(1, moved / transferFactor));
+        }
+    }
+
     @Override
     protected boolean doBusWork(IGrid grid) {
         var storageService = grid.getStorageService();
@@ -185,7 +191,7 @@ public class ExportBusPart extends IOBusPart implements ICraftingForceStartReque
                         var transferFactory = fuzzyWhat.getAmountPerOperation();
                         long amount = (long) context.getOperationsRemaining() * transferFactory;
                         amount = getExportStrategy().transfer(context, fuzzyWhat, amount);
-                        context.reduceOperationsRemaining(Math.max(1, amount / transferFactory));
+                        chargeTransfer(context, amount, transferFactory);
                         if (!context.hasOperationsLeft()) {
                             break;
                         }
@@ -198,9 +204,7 @@ public class ExportBusPart extends IOBusPart implements ICraftingForceStartReque
                 var transferFactor = what.getAmountPerOperation();
                 long amount = (long) context.getOperationsRemaining() * transferFactor;
                 amount = getExportStrategy().transfer(context, what, amount);
-                if (amount > 0) {
-                    context.reduceOperationsRemaining(Math.max(1, amount / transferFactor));
-                }
+                chargeTransfer(context, amount, transferFactor);
             }
 
             if (before == context.getOperationsRemaining() && this.isCraftingEnabled()) {

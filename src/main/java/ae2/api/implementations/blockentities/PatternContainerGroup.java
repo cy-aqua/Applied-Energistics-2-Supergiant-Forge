@@ -207,6 +207,25 @@ public record PatternContainerGroup(
 
     static ItemStack resolveTargetDisplayStack(World level, BlockPos pos, EnumFacing side,
                                                IBlockState state, Block block, @Nullable TileEntity target) {
+        // GT's pick handler dereferences the player. Directory scans have no player.
+        boolean machine = target != null && GET_META_TILE_ENTITY_METHODS.get(target.getClass()).isPresent();
+        if (machine) {
+            ItemStack stack = getMetaTileEntityStackForm(target);
+            if (isUsableDisplayStack(stack)) {
+                return stack;
+            }
+        }
+        if (!machine && !"gregtech:mte".equals(String.valueOf(block.getRegistryName()))) {
+            ItemStack picked = pickTarget(level, pos, side, state, block);
+            if (!picked.isEmpty()) {
+                return picked;
+            }
+        }
+
+        return getBlockItem(level, pos, state, block);
+    }
+
+    private static ItemStack pickTarget(World level, BlockPos pos, EnumFacing side, IBlockState state, Block block) {
         try {
             RayTraceResult hit = getTargetHit(level, pos, side);
             if (hit == null || !pos.equals(hit.getBlockPos())) {
@@ -228,8 +247,10 @@ public record PatternContainerGroup(
             }
         }
 
-        // Blocks such as GTCEu's BlockMachine require a custom ray trace type in getPickBlock,
-        // but return the real machine stack directly from Block.getItem(world, pos, state).
+        return ItemStack.EMPTY;
+    }
+
+    private static ItemStack getBlockItem(World level, BlockPos pos, IBlockState state, Block block) {
         try {
             @SuppressWarnings("deprecation")
             ItemStack blockItem = block.getItem(level, pos, state);
@@ -243,11 +264,6 @@ public record PatternContainerGroup(
             if (GET_ITEM_FAILURES.add(block)) {
                 AELog.warn(e, "Failed to get item stack for pattern provider target %s at %s", block, pos);
             }
-        }
-
-        ItemStack metaTileEntityStack = getMetaTileEntityStackForm(target);
-        if (isUsableDisplayStack(metaTileEntityStack)) {
-            return metaTileEntityStack;
         }
 
         Item item = Item.getItemFromBlock(block);

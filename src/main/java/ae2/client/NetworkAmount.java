@@ -41,6 +41,7 @@ public class NetworkAmount {
     private static final int SCAN_TICKS = 20;
     // Keep the cache weak. A query must not retain its own key through its value.
     private static final WeakHashMap<AEKey, Query> QUERIES = new WeakHashMap<>();
+    private static final WeakHashMap<AEKey, Query> TOTALS = new WeakHashMap<>();
     private static final WeakHashMap<AEKey, AEKey> FALLBACK = new WeakHashMap<>();
     private static long inventoryTerminals;
     private static long baubleTerminals;
@@ -67,23 +68,24 @@ public class NetworkAmount {
 
     public static void clear() {
         QUERIES.clear();
+        TOTALS.clear();
         FALLBACK.clear();
         scanCountdown = 0;
     }
 
     public static long knownAmount(AEKey what) {
-        var query = QUERIES.get(sent(what));
+        var query = lookup(what);
         return query == null ? NetworkAmountResultPacket.NO_ANSWER : query.amount;
     }
 
     public static boolean knownCraftable(AEKey what) {
-        var query = QUERIES.get(sent(what));
+        var query = lookup(what);
         return query != null && query.craftable;
     }
 
     public static boolean isQueryPending(AEKey what) {
         if (!hasWirelessTerminal()) return false;
-        var query = QUERIES.get(sent(what));
+        var query = lookup(what);
         return query == null || !query.answered && query.refreshAt >= 0;
     }
 
@@ -95,7 +97,7 @@ public class NetworkAmount {
         AEKey reduced = FALLBACK.get(what);
         boolean useNBT = reduced == null;
         AEKey sent = useNBT ? what : reduced;
-        var query = QUERIES.computeIfAbsent(sent, ignored -> new Query());
+        var query = queryFor(sent, useNBT);
         if (query.refreshAt < 0 || clientTicks < query.refreshAt) return query;
         if (!NetworkAmountQueryPacket.fitsInPacket(sent, useNBT)) {
             if (useNBT) reduced = what.withoutExMsg();
@@ -107,19 +109,29 @@ public class NetworkAmount {
             FALLBACK.put(what, reduced);
             sent = reduced;
             useNBT = false;
-            query = QUERIES.computeIfAbsent(sent, ignored -> new Query());
+            query = queryFor(sent, false);
+            if (query.refreshAt < 0 || clientTicks < query.refreshAt) return query;
         }
         query.refreshAt = clientTicks + REFRESH_TICKS;
         InitNetwork.sendToServer(new NetworkAmountQueryPacket(sent, inventoryTerminals, baubleTerminals, useNBT));
         return query;
     }
 
-    private static AEKey sent(AEKey what) {
-        return FALLBACK.getOrDefault(what, what);
+    private static Query lookup(AEKey what) {
+        AEKey reduced = FALLBACK.get(what);
+        return reduced == null ? QUERIES.get(what) : TOTALS.get(reduced);
+    }
+
+    private static Query queryFor(AEKey key, boolean useNBT) {
+        return (useNBT ? QUERIES : TOTALS).computeIfAbsent(key, ignored -> new Query());
     }
 
     public static void acceptAmountResult(AEKey what, long amount, boolean craftable) {
-        var query = QUERIES.computeIfAbsent(what, ignored -> new Query());
+        acceptAmountResult(what, amount, craftable, true);
+    }
+
+    public static void acceptAmountResult(AEKey what, long amount, boolean craftable, boolean useNBT) {
+        var query = queryFor(what, useNBT);
         query.amount = amount;
         query.craftable = craftable;
         query.answered = true;
@@ -215,6 +227,7 @@ public class NetworkAmount {
         long baubles = scanTerminals(player, BaublesIntegration.getSlots(player), true);
         if (inventory != inventoryTerminals || baubles != baubleTerminals) {
             QUERIES.clear();
+            TOTALS.clear();
         }
 
         inventoryTerminals = inventory;

@@ -72,6 +72,31 @@ class PatternContainerGroupResolutionTest {
     }
 
     @Test
+    void machineStackPrecedesPlayerDependentPickAndGenericBlockItem() {
+        var holder = new FakeMetaTileEntityHolder(new FakeMetaTileEntity(new ItemStack(Items.DIAMOND)), null);
+        var block = new Block(Material.IRON) {
+            boolean queried;
+
+            @Override
+            public ItemStack getPickBlock(IBlockState state, RayTraceResult hit, World world, BlockPos pos,
+                                          EntityPlayer player) {
+                queried = true;
+                return ItemStack.EMPTY;
+            }
+
+            @Override
+            public ItemStack getItem(World world, BlockPos pos, IBlockState state) {
+                queried = true;
+                return new ItemStack(Items.PAPER);
+            }
+        };
+        var stack = PatternContainerGroup.resolveTargetDisplayStack(
+            null, BlockPos.ORIGIN, EnumFacing.NORTH, block.getDefaultState(), block, holder);
+        assertEquals(Items.DIAMOND, stack.getItem());
+        assertFalse(block.queried);
+    }
+
+    @Test
     void fallsBackToMetaTileEntityStackFormWhenBlockMethodsReturnEmpty() {
         ItemStack mteStack = new ItemStack(Items.GOLD_INGOT);
         mteStack.setStackDisplayName("ME样板总成");

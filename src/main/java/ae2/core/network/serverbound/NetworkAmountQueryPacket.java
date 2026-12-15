@@ -132,14 +132,14 @@ public class NetworkAmountQueryPacket extends ServerboundPacket {
         }
         if (context == null) {
             InitNetwork.sendToClient(player,
-                new NetworkAmountResultPacket(this.key, NetworkAmountResultPacket.NO_ANSWER));
+                new NetworkAmountResultPacket(this.key, NetworkAmountResultPacket.NO_ANSWER, false, this.useNBT));
             return;
         }
 
         IStorageService service = context.host().getGridStorageService();
         if (service == null) {
             InitNetwork.sendToClient(player,
-                new NetworkAmountResultPacket(this.key, NetworkAmountResultPacket.NO_ANSWER));
+                new NetworkAmountResultPacket(this.key, NetworkAmountResultPacket.NO_ANSWER, false, this.useNBT));
             return;
         }
 
@@ -147,6 +147,6 @@ public class NetworkAmountQueryPacket extends ServerboundPacket {
         long amount = this.useNBT ? inv.get(this.key) : sumIgnoringNbt(inv, this.key);
         boolean craftable = this.key instanceof AEItemKey
             && context.node().grid().getCraftingService().isCraftable(this.key);
-        InitNetwork.sendToClient(player, new NetworkAmountResultPacket(this.key, amount, craftable));
+        InitNetwork.sendToClient(player, new NetworkAmountResultPacket(this.key, amount, craftable, this.useNBT));
     }
 }

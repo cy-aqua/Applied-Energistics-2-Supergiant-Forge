@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PatternPinyinTest {
@@ -24,7 +25,8 @@ class PatternPinyinTest {
         var group = new PatternContainerGroup(null, new TextComponentString("\u5316\u5b66"), List.of());
         var slots = new Int2ObjectOpenHashMap<ItemStack>();
         slots.put(0, new ItemStack(Items.PAPER));
-        support.postFullUpdate(1, 0, false, false, false, group, 1, slots);
+        slots.put(1, new ItemStack(Items.BOOK));
+        support.postFullUpdate(1, 0, false, false, false, group, 2, slots);
         // Supply decoded search text without creating a world or registering pattern decoders.
         var cache = PatternAccessDisplaySupport.class.getDeclaredField("patternSearchText");
         cache.setAccessible(true);
@@ -32,7 +34,15 @@ class PatternPinyinTest {
             .getDeclaredConstructor(String.class, String.class);
         data.setAccessible(true);
         ((Map<ItemStack, Object>) cache.get(support)).put(slots.get(0), data.newInstance("\u94c1\u952d", "\u5316\u5b66"));
+        ((Map<ItemStack, Object>) cache.get(support)).put(slots.get(1), data.newInstance("water", "steam"));
         try (var ignored = new MockPinyin()) {
+            support.refreshList("", "TD", "");
+            var entry = support.getGroupEntries(group).iterator().next();
+            assertTrue(entry.isSlotMatched(0));
+            assertFalse(entry.isSlotMatched(1));
+            support.refreshList("", "", "steam");
+            assertFalse(entry.isSlotMatched(0));
+            assertTrue(entry.isSlotMatched(1));
             support.refreshList("huaxue", "TD", "huaxue");
             assertEquals(2, support.rows().size());
             support.refreshList("huaxue", "huaxue", "td");
