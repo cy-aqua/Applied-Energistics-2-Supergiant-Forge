@@ -24,6 +24,7 @@ public final class MockPinyin implements AutoCloseable {
         }
         return text.contains("\u94c1\u952d") && (term.equals("td") || term.equals("tieding"))
             || text.contains("\u5316\u5b66") && term.equals("huaxue")
+            || text.contains("me\u7535\u8def") && (term.equals("dl") || term.equals("\u7535lu"))
             || text.contains("me\u94c1\u952d") && term.equals("metd");
     }
 

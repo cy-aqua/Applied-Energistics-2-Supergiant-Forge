@@ -1,6 +1,7 @@
 package ae2.client.gui.me.search;
 
 import ae2.api.stacks.AEKey;
+import ae2.util.PinyinSearchSupport.CachedText;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 
 import java.util.List;
@@ -11,7 +12,7 @@ import java.util.function.Predicate;
 
 public class AEKeySearch {
 
-    private final Map<AEKey, String> tooltipCache = new WeakHashMap<>();
+    private final Map<AEKey, CachedText> tooltipCache = new WeakHashMap<>();
     private String searchString = "";
     private Predicate<AEKey> search = key -> true;
 

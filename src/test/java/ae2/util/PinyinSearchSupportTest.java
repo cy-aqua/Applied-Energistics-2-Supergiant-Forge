@@ -56,6 +56,41 @@ class PinyinSearchSupportTest {
     }
 
     @Test
+    void asciiTargetsSkipJecEvenOnMisses() throws Exception {
+        try (var ignored = new MockPinyin()) {
+            String text = "iron ingot\177";
+            assertFalse(PinyinSearchSupport.contains(text, "td"));
+            assertFalse(new PinyinSearchSupport.CachedText(text).contains("td"));
+            assertTrue(PinyinSearchSupport.contains(text, "iron"));
+            assertEquals(0, MockPinyin.calls);
+        }
+    }
+
+    @Test
+    void nonAsciiQueriesKeepLiteralMatchesAndSkipJecOnMisses() throws Exception {
+        try (var ignored = new MockPinyin()) {
+            String term = "\u7535\u8def";
+            assertFalse(PinyinSearchSupport.contains(IRON, term));
+            assertFalse(new PinyinSearchSupport.CachedText(IRON).contains(term));
+            assertTrue(new PinyinSearchSupport.CachedText("me" + term).contains(term));
+            assertEquals(0, MockPinyin.calls);
+        }
+    }
+
+    @Test
+    void mixedTextStillUsesJecForInitialsAndMixedQueries() throws Exception {
+        try (var ignored = new MockPinyin()) {
+            String text = "me\u7535\u8def";
+            var cached = new PinyinSearchSupport.CachedText(text);
+            for (String query : List.of("dl", "\u7535lu")) {
+                assertTrue(PinyinSearchSupport.contains(text, query));
+                assertTrue(cached.contains(query));
+            }
+            assertEquals(4, MockPinyin.calls);
+        }
+    }
+
+    @Test
     void cpuPrefixesStillSelectTheCorrectField() throws Exception {
         try (var ignored = new MockPinyin()) {
             assertTrue(CraftingCpuSearch.matches("#TD", IRON, null));

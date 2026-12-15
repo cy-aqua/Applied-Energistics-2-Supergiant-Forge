@@ -4,11 +4,15 @@ import ae2.api.stacks.AEKey;
 import ae2.util.PinyinSearchSupport;
 import ae2.util.Platform;
 
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Predicate;
 
 final class ModSearchPredicate implements Predicate<AEKey> {
     private final String term;
+    // Key by the current display text so a translated or renamed mod cannot reuse a stale value.
+    private final Map<String, PinyinSearchSupport.CachedText> names = new HashMap<>();
 
     public ModSearchPredicate(String term) {
         this.term = normalize(term);
@@ -29,6 +33,7 @@ final class ModSearchPredicate implements Predicate<AEKey> {
     }
 
     boolean matchesDisplayName(String modName) {
-        return PinyinSearchSupport.contains(normalize(modName), term);
+        return names.computeIfAbsent(modName, name -> new PinyinSearchSupport.CachedText(normalize(name)))
+            .contains(term);
     }
 }
