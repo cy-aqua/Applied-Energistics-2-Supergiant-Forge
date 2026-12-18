@@ -55,6 +55,7 @@ import java.text.DecimalFormat;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 public final class Platform {
     public static final EnumFacing[] DIRECTIONS_WITH_NULL = new EnumFacing[]{
@@ -68,6 +69,7 @@ public final class Platform {
     };
     private static final UUID DEFAULT_FAKE_PLAYER_UUID = UUID.fromString("60C173A5-E1E6-4B87-85B1-272CE424521D");
     private static final P2PHelper P2P_HELPER = new P2PHelper();
+    private static final ThreadLocal<List<ItemStack>> ACTIVE_DROP_COLLECTOR = new ThreadLocal<>();
 
     private Platform() {
     }
@@ -206,6 +208,26 @@ public final class Platform {
     }
 
     /**
+     * Runs {@code action} while redirecting any server-side {@link #spawnDrops(World, BlockPos, List)}
+     * calls on the current thread into {@code collector}. Used by wrench dismantling so block/multiblock
+     * teardown hooks (including {@code breakBlock()} cluster teardown and detached facades) can return
+     * their items straight to the player via {@link #giveOrDropDrops(EntityPlayer, World, BlockPos, List)}.
+     */
+    public static boolean runWithDropCollector(List<ItemStack> collector, BooleanSupplier action) {
+        List<ItemStack> previous = ACTIVE_DROP_COLLECTOR.get();
+        ACTIVE_DROP_COLLECTOR.set(collector);
+        try {
+            return action.getAsBoolean();
+        } finally {
+            if (previous == null) {
+                ACTIVE_DROP_COLLECTOR.remove();
+            } else {
+                ACTIVE_DROP_COLLECTOR.set(previous);
+            }
+        }
+    }
+
+    /**
      * Wrench removals hand their result straight to the player and only fall back to a dropped entity
      * when the inventory cannot take it (or there is no player). Creative players keep the vanishing
      * behaviour of vanilla so nothing can be duplicated out of thin air.
@@ -215,33 +237,57 @@ public final class Platform {
         if (level == null || level.isRemote) {
             return;
         }
+        if (player != null && player.capabilities != null && player.capabilities.isCreativeMode) {
+            return;
+        }
 
         List<ItemStack> leftover = new ObjectArrayList<>();
+        boolean addedToPlayer = false;
         for (var stack : drops) {
             if (stack == null || stack.isEmpty()) {
                 continue;
             }
-            if (player == null || player.capabilities.isCreativeMode) {
+            if (player == null || player.inventory == null) {
+                leftover.add(stack.copy());
                 continue;
             }
             ItemStack remaining = stack.copy();
+            int beforeCount = remaining.getCount();
             boolean stored = player.inventory.addItemStackToInventory(remaining);
+            if (stored || remaining.getCount() < beforeCount) {
+                addedToPlayer = true;
+            }
             if (!stored || !remaining.isEmpty()) {
                 leftover.add(remaining.isEmpty() ? stack.copy() : remaining);
             }
+        }
+
+        if (addedToPlayer && player != null && player.inventoryContainer != null) {
+            player.inventoryContainer.detectAndSendChanges();
         }
 
         if (!leftover.isEmpty()) {
             spawnDrops(level, pos, leftover);
         }
     }
+
     public static void spawnDrops(World level, BlockPos pos, List<ItemStack> drops) {
         if (level == null || level.isRemote) {
             return;
         }
 
+        List<ItemStack> collector = ACTIVE_DROP_COLLECTOR.get();
+        if (collector != null) {
+            for (var stack : drops) {
+                if (stack != null && !stack.isEmpty()) {
+                    collector.add(stack.copy());
+                }
+            }
+            return;
+        }
+
         for (var stack : drops) {
-            if (stack.isEmpty()) {
+            if (stack == null || stack.isEmpty()) {
                 continue;
             }
 

@@ -160,6 +160,7 @@ public class PatternProviderLogic implements InternalInventoryHost, ICraftingPro
     private boolean wasProviderActive;
     private boolean hasLastSuccessfulPatternHash;
     private int lastSuccessfulPatternHash;
+    private boolean clearingContent;
     @Nullable
     private PendingMergePush pendingMergePush;
 
@@ -404,6 +405,9 @@ public class PatternProviderLogic implements InternalInventoryHost, ICraftingPro
 
     @Override
     public void onChangeInventory(AppEngInternalInventory inv, int slot) {
+        if (this.clearingContent) {
+            return;
+        }
         if (inv == this.upgrades) {
             this.onUpgradesChanged();
             return;
@@ -1063,6 +1067,11 @@ public class PatternProviderLogic implements InternalInventoryHost, ICraftingPro
                 drops.add(stack.copy());
             }
         }
+        for (ItemStack stack : this.upgrades) {
+            if (!stack.isEmpty()) {
+                drops.add(stack.copy());
+            }
+        }
 
         TileEntity blockEntity = this.host.getTileEntity();
         World level = blockEntity.getWorld();
@@ -1076,10 +1085,18 @@ public class PatternProviderLogic implements InternalInventoryHost, ICraftingPro
     }
 
     public void clearContent() {
-        this.patternInventory.clear();
-        this.upgrades.clear();
-        this.pendingSendList.clear();
-        this.returnInv.clear();
+        this.clearingContent = true;
+        try {
+            this.patternInventory.clear();
+            this.upgrades.clear();
+            this.pendingSendList.clear();
+            this.returnInv.clear();
+            this.patterns.clear();
+            this.patternKeys.clear();
+            this.patternInputs.clear();
+        } finally {
+            this.clearingContent = false;
+        }
     }
 
     public PatternProviderReturnInventory getReturnInv() {
@@ -1751,6 +1768,13 @@ public class PatternProviderLogic implements InternalInventoryHost, ICraftingPro
         @Override
         public int getMaxInstalled(Item upgradeCard) {
             return Upgrades.getMaxInstallable(upgradeCard, this.item);
+        }
+
+        @Override
+        public void clear() {
+            for (int i = 0; i < this.size(); i++) {
+                super.setItemDirect(i, ItemStack.EMPTY);
+            }
         }
 
         @Override

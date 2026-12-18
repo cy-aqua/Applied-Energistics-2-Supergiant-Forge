@@ -452,7 +452,7 @@ public class CableBusContainer implements IPartHost, ICableBusContainer {
             selectedPart.part().addPartDrop(drops, true);
             selectedPart.part().addAdditionalDrops(drops, true);
             selectedPart.part().clearContent();
-            if (!this.removePart(selectedPart.part())) {
+            if (!Platform.runWithDropCollector(drops, () -> this.removePart(selectedPart.part()))) {
                 return false;
             }
         } else if (selectedPart.facade() != null && selectedPart.side() != null) {

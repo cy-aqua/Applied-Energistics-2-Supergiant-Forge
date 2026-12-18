@@ -30,7 +30,6 @@ import ae2.core.definitions.AEBlocks;
 import ae2.helpers.patternprovider.PatternProviderCapacity;
 import ae2.helpers.patternprovider.PatternProviderLogic;
 import ae2.helpers.patternprovider.PatternProviderLogicHost;
-import ae2.items.tools.MemoryCardItem;
 import ae2.starmap.StarmapGrid;
 import ae2.tile.grid.AENetworkedTile;
 import ae2.util.SettingsFrom;
@@ -127,22 +126,24 @@ public class TilePatternProvider extends AENetworkedTile implements PatternProvi
         this.logic.clearContent();
     }
 
+    @Override
     public void exportSettings(SettingsFrom mode, NBTTagCompound output) {
+        super.exportSettings(mode, output);
         if (mode != SettingsFrom.MEMORY_CARD) {
             return;
         }
 
-        MemoryCardItem.exportGenericSettings(this, output);
         this.logic.exportSettings(output);
         output.setInteger(MEMORY_CARD_PUSH_DIRECTION, this.getPushDirection().ordinal());
     }
 
+    @Override
     public void importSettings(SettingsFrom mode, NBTTagCompound input, @Nullable EntityPlayer player) {
+        super.importSettings(mode, input, player);
         if (mode != SettingsFrom.MEMORY_CARD) {
             return;
         }
 
-        MemoryCardItem.importGenericSettings(this, input, player);
         this.logic.importSettings(input, player);
 
         if (input.hasKey(MEMORY_CARD_PUSH_DIRECTION, Constants.NBT.TAG_INT)) {

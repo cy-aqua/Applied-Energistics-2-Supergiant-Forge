@@ -54,14 +54,12 @@ import ae2.core.settings.TickRates;
 import ae2.me.helpers.MachineSource;
 import ae2.tile.grid.AENetworkedInvTile;
 import ae2.util.ConfigManager;
-import ae2.util.SettingsFrom;
 import ae2.util.inv.AppEngInternalInventory;
 import ae2.util.inv.CombinedInternalInventory;
 import ae2.util.inv.FilteredInternalInventory;
 import ae2.util.inv.filter.AEItemFilters;
 import io.netty.buffer.ByteBuf;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
-import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.EnumFacing;
@@ -289,24 +287,6 @@ public class TileIOPort extends AENetworkedInvTile implements IUpgradeableObject
     public void clearContent() {
         super.clearContent();
         this.upgrades.clear();
-    }
-
-    @Override
-    public void exportSettings(SettingsFrom mode, NBTTagCompound output) {
-        super.exportSettings(mode, output);
-        if (mode == SettingsFrom.DISMANTLE_ITEM) {
-            this.inputCells.writeToNBT(output, "inputCells");
-            this.outputCells.writeToNBT(output, "outputCells");
-        }
-    }
-
-    @Override
-    public void importSettings(SettingsFrom mode, NBTTagCompound input, @Nullable EntityPlayer player) {
-        super.importSettings(mode, input, player);
-        if (mode == SettingsFrom.DISMANTLE_ITEM) {
-            this.inputCells.readFromNBT(input, "inputCells");
-            this.outputCells.readFromNBT(input, "outputCells");
-        }
     }
 
     private void updateTask() {

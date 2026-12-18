@@ -47,12 +47,12 @@ public class PatternEncodingTerminalPart extends AbstractTerminalPart
         super.addAdditionalDrops(drops, wrenched);
         for (var stack : this.logic.getBlankPatternInv()) {
             if (!stack.isEmpty()) {
-                drops.add(stack);
+                drops.add(stack.copy());
             }
         }
         for (var stack : this.logic.getEncodedPatternInv()) {
             if (!stack.isEmpty()) {
-                drops.add(stack);
+                drops.add(stack.copy());
             }
         }
     }

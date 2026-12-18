@@ -91,6 +91,8 @@ import net.minecraftforge.fluids.capability.IFluidTankProperties;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.List;
+
 public class TileMEChest extends AENetworkedPoweredTile
     implements IMEChest, ITerminalHost, IPriorityHost, IColorableBlockEntity,
     IStorageProvider, ServerTickingTile, KeyTypeSelectionHost, IViewCellStorage {
@@ -478,6 +480,22 @@ public class TileMEChest extends AENetworkedPoweredTile
 
     public InternalInventory getInternalInventory() {
         return this.internalInventory;
+    }
+
+    @Override
+    public void addAdditionalDrops(List<ItemStack> drops) {
+        super.addAdditionalDrops(drops);
+        for (ItemStack viewCell : this.viewCellInventory) {
+            if (!viewCell.isEmpty()) {
+                drops.add(viewCell.copy());
+            }
+        }
+    }
+
+    @Override
+    public void clearContent() {
+        super.clearContent();
+        this.viewCellInventory.clear();
     }
 
     @Override

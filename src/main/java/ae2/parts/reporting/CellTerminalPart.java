@@ -73,7 +73,7 @@ public class CellTerminalPart extends AbstractTerminalPart implements CellTermin
         super.addAdditionalDrops(drops, wrenched);
         for (ItemStack stack : this.tempCellStorage) {
             if (!stack.isEmpty()) {
-                drops.add(stack);
+                drops.add(stack.copy());
             }
         }
     }

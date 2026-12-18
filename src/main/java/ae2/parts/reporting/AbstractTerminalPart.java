@@ -81,7 +81,7 @@ public abstract class AbstractTerminalPart extends AbstractDisplayPart
         super.addAdditionalDrops(drops, wrenched);
         for (ItemStack is : this.viewCell) {
             if (!is.isEmpty()) {
-                drops.add(is);
+                drops.add(is.copy());
             }
         }
     }

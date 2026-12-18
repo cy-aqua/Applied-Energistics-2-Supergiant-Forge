@@ -356,6 +356,18 @@ public class TileCableBus extends AEBaseTile implements IPartHost, IInWorldGridN
         this.cableBus.addPartDrops(drops);
     }
 
+    @Override
+    public void addAdditionalDrops(List<ItemStack> drops) {
+        if (this.dropItems) {
+            this.cableBus.addAdditionalDrops(drops);
+        }
+    }
+
+    @Override
+    public void clearContent() {
+        this.cableBus.clearContent();
+    }
+
     public boolean onUseItemOn(ItemStack heldItem, EntityPlayer player, EnumHand hand, Vec3d localPos) {
         return this.cableBus.onUseItemOn(heldItem, player, hand, localPos);
     }

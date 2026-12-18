@@ -116,17 +116,11 @@ public final class WrenchHook {
                 drops.add(new ItemStack(block));
             }
 
-            TileEntity tile = world.getTileEntity(pos);
-            if (tile instanceof AEBaseTile baseTile) {
-                baseTile.addAdditionalDrops(drops);
-                baseTile.clearContent();
+            boolean removed = Platform.runWithDropCollector(drops, () -> world.setBlockToAir(pos));
+            if (removed) {
+                Platform.giveOrDropDrops(player, world, pos, drops);
+                world.playSound(null, pos, SoundEvents.ENTITY_ITEMFRAME_REMOVE_ITEM, SoundCategory.BLOCKS, 0.7F, 1.0F);
             }
-            if (tile != null) {
-                world.removeTileEntity(pos);
-            }
-            world.setBlockToAir(pos);
-            Platform.giveOrDropDrops(player, world, pos, drops);
-            world.playSound(null, pos, SoundEvents.ENTITY_ITEMFRAME_REMOVE_ITEM, SoundCategory.BLOCKS, 0.7F, 1.0F);
         }
 
         return EnumActionResult.SUCCESS;

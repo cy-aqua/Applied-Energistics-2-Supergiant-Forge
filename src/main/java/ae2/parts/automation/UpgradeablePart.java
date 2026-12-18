@@ -113,7 +113,7 @@ public abstract class UpgradeablePart extends AEBasePart implements IConfigurabl
         super.addAdditionalDrops(drops, wrenched);
         for (var is : this.upgrades) {
             if (!is.isEmpty()) {
-                drops.add(is);
+                drops.add(is.copy());
             }
         }
     }

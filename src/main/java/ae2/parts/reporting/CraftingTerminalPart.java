@@ -57,7 +57,7 @@ public class CraftingTerminalPart extends AbstractTerminalPart {
         super.addAdditionalDrops(drops, wrenched);
         for (ItemStack is : this.craftingGrid) {
             if (!is.isEmpty()) {
-                drops.add(is);
+                drops.add(is.copy());
             }
         }
     }
