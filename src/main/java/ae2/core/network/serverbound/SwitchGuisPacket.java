@@ -50,7 +50,6 @@ import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerPlayer;
-import net.minecraft.inventory.IContainerListener;
 import net.minecraft.network.PacketBuffer;
 import net.minecraft.util.text.ITextComponent;
 import net.minecraft.util.text.TextComponentString;
@@ -160,7 +159,7 @@ public class SwitchGuisPacket extends ServerboundPacket {
         player.openContainer = previousContainer;
         player.openContainer.windowId = windowId;
         InitNetwork.CHANNEL.sendTo(new RestorePreviousGuiPacket(windowId), player);
-        rebindRestoredContainerListener(player.openContainer, player);
+        PatternContainerGuiReturnContext.rebindRestoredContainerListener(player.openContainer, player);
         return true;
     }
 
@@ -174,11 +173,6 @@ public class SwitchGuisPacket extends ServerboundPacket {
         }
 
         return restorePreviousGui(player);
-    }
-
-    static void rebindRestoredContainerListener(Container container, IContainerListener listener) {
-        container.removeListener(listener);
-        container.addListener(listener);
     }
 
     static boolean isExternalGuiReturn(@Nullable Container returnToContainerOverride) {

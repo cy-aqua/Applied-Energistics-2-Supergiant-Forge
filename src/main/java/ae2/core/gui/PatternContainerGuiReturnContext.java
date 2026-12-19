@@ -102,8 +102,9 @@ public final class PatternContainerGuiReturnContext {
                                   .put(openedContainer.windowId, returnContainer);
     }
 
-    private static void rebindRestoredContainerListener(Container container, IContainerListener listener) {
-        container.removeListener(listener);
+    public static void rebindRestoredContainerListener(Container container, IContainerListener listener) {
+        // Vanilla removeListener is client-only. Re-add through the virtual method to resend slot data.
+        container.listeners.remove(listener);
         container.addListener(listener);
     }
 

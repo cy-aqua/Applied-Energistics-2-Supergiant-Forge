@@ -442,6 +442,7 @@ public class CraftingCPUCluster implements IAECluster, ICraftingCPU {
         return true;
     }
 
+    // ContainerCraftingStatus synchronizes these icon IDs from the server, including addon overrides.
     public Icon getUnfocusedCpuListBackgroundIcon() {
         return Icon.CRAFTING_CPU_LIST_ROW_BACKGROUND;
     }

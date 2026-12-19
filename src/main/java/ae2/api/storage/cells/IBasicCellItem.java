@@ -189,7 +189,7 @@ public interface IBasicCellItem extends ICellWorkbenchItem, IStackTooltipDataPro
         if (!hasCellRestriction(cellItem)) {
             return baseName;
         }
-        return baseName + " " + TextFormatting.GRAY + GuiText.RestrictedSuffix.getLocal() + TextFormatting.RESET;
+        return baseName + " " + TextFormatting.GRAY + GuiText.RestrictedSuffix.text().getUnformattedText() + TextFormatting.RESET;
     }
 
     /**

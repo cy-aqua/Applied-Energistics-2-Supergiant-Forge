@@ -13,12 +13,12 @@ import ae2.core.definitions.AEItems;
 import ae2.core.localization.GuiText;
 import ae2.entity.EntityGenericResourcePackage;
 import ae2.items.AEBaseItem;
-import net.minecraft.client.resources.I18n;
 import net.minecraft.client.util.ITooltipFlag;
 import net.minecraft.entity.Entity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.text.ITextComponent;
+import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraft.world.World;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
@@ -152,7 +152,6 @@ public class GenericResourcePackageItem extends AEBaseItem implements GenericSta
         return entity;
     }
 
-    @SideOnly(Side.CLIENT)
     @Override
     public @NotNull String getItemStackDisplayName(@NotNull ItemStack stack) {
         GenericStack resource = unwrap(stack);
@@ -161,7 +160,8 @@ public class GenericResourcePackageItem extends AEBaseItem implements GenericSta
         }
 
         ITextComponent displayName = resource.what().getDisplayName();
-        return I18n.format("item.ae2.generic_resource_package.encapsulated", displayName.getFormattedText());
+        return new TextComponentTranslation("item.ae2.generic_resource_package.encapsulated",
+            displayName.getFormattedText()).getUnformattedText();
     }
 
     @SideOnly(Side.CLIENT)

@@ -25,6 +25,8 @@ import ae2.core.AppEngBase;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.fml.common.FMLCommonHandler;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
 
 import java.util.List;
 import java.util.Map;
@@ -415,6 +417,7 @@ public final class Icon {
         return registryVersion;
     }
 
+    @SideOnly(Side.CLIENT)
     public static synchronized void invalidate() {
         if (!FMLCommonHandler.instance().getSide().isClient()) {
             String message = "GUI icon sizes can only be invalidated on the physical client";
@@ -457,6 +460,7 @@ public final class Icon {
         return this.texture;
     }
 
+    @SideOnly(Side.CLIENT)
     public Blitter getBlitter() {
         return IconAtlas.getBlitter(this);
     }
@@ -477,6 +481,7 @@ public final class Icon {
         return definitionDescription(this.texture, this.width, this.height, this.manualSize);
     }
 
+    @SideOnly(Side.CLIENT)
     private void resolveTextureSize() {
         if (this.manualSize != null) {
             return;

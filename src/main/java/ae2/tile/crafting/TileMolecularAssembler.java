@@ -68,6 +68,8 @@ import net.minecraft.util.text.ITextComponent;
 import net.minecraft.util.text.TextComponentString;
 import net.minecraft.world.World;
 import net.minecraftforge.common.util.Constants;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayDeque;
@@ -146,6 +148,7 @@ public class TileMolecularAssembler extends AENetworkedTile implements IUpgradea
     private double progress;
     private boolean awake;
     private boolean reboot = true;
+    @SideOnly(Side.CLIENT)
     @Nullable
     private AssemblerAnimationStatus animationStatus;
 
@@ -655,11 +658,13 @@ public class TileMolecularAssembler extends AENetworkedTile implements IUpgradea
             || MolecularAssemblerPushLimits.isBusy(this.getParallelLimit(), this.pendingCrafts);
     }
 
+    @SideOnly(Side.CLIENT)
     @Nullable
     public AssemblerAnimationStatus getAnimationStatus() {
         return this.animationStatus;
     }
 
+    @SideOnly(Side.CLIENT)
     public void setAnimationStatus(@Nullable AssemblerAnimationStatus animationStatus) {
         this.animationStatus = animationStatus;
     }

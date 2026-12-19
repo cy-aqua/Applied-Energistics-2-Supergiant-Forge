@@ -41,11 +41,14 @@ import java.util.Arrays;
 
 public class WorldProviderSpatial extends WorldProvider {
 
-    private static final IRenderHandler NO_CLOUD_RENDERER = new IRenderHandler() {
+    @SideOnly(Side.CLIENT)
+    private static final class NoCloudRenderer extends IRenderHandler {
+        private static final NoCloudRenderer INSTANCE = new NoCloudRenderer();
+
         @Override
         public void render(float partialTicks, WorldClient world, Minecraft mc) {
         }
-    };
+    }
 
     private final Biome biome;
 
@@ -155,7 +158,7 @@ public class WorldProviderSpatial extends WorldProvider {
     @Override
     @SideOnly(Side.CLIENT)
     public IRenderHandler getCloudRenderer() {
-        return NO_CLOUD_RENDERER;
+        return NoCloudRenderer.INSTANCE;
     }
 
     @Override
