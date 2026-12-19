@@ -140,8 +140,8 @@ class VanillaAeRecipesIsolationTest {
             }
         }
 
-        assertEquals(542, totalRecipes, "Expected all 542 recipe JSON files to be scanned");
-        assertEquals(136, gatedCount, "Expected 136 A-class gated recipe JSON files");
+        assertEquals(543, totalRecipes, "Expected all 543 recipe JSON files to be scanned");
+        assertEquals(137, gatedCount, "Expected 137 A-class gated recipe JSON files");
         assertEquals(406, alwaysOnCount, "Expected 406 B-class / always-on recipe JSON files");
 
         // Verify A-class machine folders and non-entangled transforms are all gated
@@ -196,6 +196,7 @@ class VanillaAeRecipesIsolationTest {
 
         // Key A-class vanilla tech-tree crafting recipes must be gated
         String[] gatedTechTreeRecipes = {
+            "network/parts/dense_beam_former.json",
             "network/blocks/inscribers.json",
             "network/blocks/crystal_processing_charger.json",
             "network/blocks/crystal_assembler.json",

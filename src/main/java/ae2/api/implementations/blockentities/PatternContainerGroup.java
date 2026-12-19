@@ -9,6 +9,7 @@ import ae2.helpers.patternprovider.PatternProviderTargets;
 import ae2.parts.AEBasePart;
 import ae2.text.TextComponentItemStack;
 import ae2.text.TextComponents;
+import ae2.util.ListIteration;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectList;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
@@ -23,6 +24,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.RayTraceResult;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.util.text.ITextComponent;
+import net.minecraft.util.text.TextComponentString;
 import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraft.world.IWorldNameable;
 import net.minecraft.world.World;
@@ -72,6 +74,13 @@ public record PatternContainerGroup(
         }
     };
 
+    public PatternContainerGroup {
+        if (name == null) {
+            name = icon != null ? icon.getDisplayName() : GuiText.Nothing.text();
+        }
+        tooltip = tooltip != null ? tooltip : Collections.emptyList();
+    }
+
     public static PatternContainerGroup nothing() {
         return NOTHING;
     }
@@ -85,7 +94,10 @@ public record PatternContainerGroup(
         }
         ObjectList<ITextComponent> lines = new ObjectArrayList<>(lineCount);
         for (int i = 0; i < lineCount; i++) {
-            lines.add(TextComponents.readFromPacket(buffer));
+            ITextComponent line = TextComponents.readFromPacket(buffer);
+            if (line != null) {
+                lines.add(line);
+            }
         }
         return new PatternContainerGroup(icon, name, lines);
     }
@@ -124,7 +136,8 @@ public record PatternContainerGroup(
             if (part instanceof AEBasePart aePart) {
                 name = TextComponentItemStack.of(aePart.getPartItem().asItemStack());
             } else if (part instanceof IWorldNameable nameable) {
-                name = nameable.getDisplayName();
+                ITextComponent partName = nameable.getDisplayName();
+                name = partName != null ? partName : icon.getDisplayName();
             } else {
                 name = icon.getDisplayName();
             }
@@ -320,11 +333,21 @@ public record PatternContainerGroup(
         return TextComponents.componentKey(component);
     }
 
-    private static List<String> componentListKey(List<ITextComponent> components) {
-        ObjectList<String> result = new ObjectArrayList<>(components.size());
-        for (ITextComponent component : components) {
-            result.add(componentKey(component));
+    private static boolean sameName(ITextComponent left, ITextComponent right) {
+        if (left == right) return true;
+        // Simple names serialize to a single JSON string. Preserve the full wire identity for styled text.
+        if (left.getClass() == TextComponentString.class && right.getClass() == TextComponentString.class
+            && left.getSiblings().isEmpty() && right.getSiblings().isEmpty()
+            && left.getStyle().isEmpty() && right.getStyle().isEmpty()) {
+            return left.getUnformattedComponentText().equals(right.getUnformattedComponentText());
         }
+        return Objects.equals(componentKey(left), componentKey(right));
+    }
+
+    private static List<String> componentListKey(List<ITextComponent> components) {
+        if (components.isEmpty()) return List.of();
+        var result = new ObjectArrayList<String>(components.size());
+        ListIteration.forEach(components, component -> result.add(componentKey(component)));
         return result;
     }
 
@@ -335,9 +358,7 @@ public record PatternContainerGroup(
         }
         TextComponents.writeToPacket(buffer, this.name);
         buffer.writeVarInt(this.tooltip.size());
-        for (ITextComponent component : this.tooltip) {
-            TextComponents.writeToPacket(buffer, component);
-        }
+        ListIteration.forEach(this.tooltip, component -> TextComponents.writeToPacket(buffer, component));
     }
 
     @Override
@@ -351,8 +372,8 @@ public record PatternContainerGroup(
             return false;
         }
         return Objects.equals(this.icon, icon1)
-            && Objects.equals(componentKey(this.name), componentKey(name1))
-            && Objects.equals(componentListKey(this.tooltip), componentListKey(tooltip1));
+            && sameName(this.name, name1)
+            && (this.tooltip == tooltip1 || componentListKey(this.tooltip).equals(componentListKey(tooltip1)));
     }
 
     @Override

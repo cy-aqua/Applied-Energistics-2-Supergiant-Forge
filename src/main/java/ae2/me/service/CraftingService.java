@@ -316,6 +316,10 @@ public class CraftingService implements ICraftingService, IGridServiceProvider {
         return craftingProviders.findPatternDefinition(definition);
     }
 
+    public @Nullable IPatternDetails findCachedPatternDefinition(AEItemKey definition) {
+        return craftingProviders.findCachedPatternDefinition(definition);
+    }
+
     public @Nullable Set<AEKey> takeStarmapChanges() {
         return craftingProviders.takeStarmapChanges();
     }
@@ -378,6 +382,10 @@ public class CraftingService implements ICraftingService, IGridServiceProvider {
     @Override
     public Collection<IPatternDetails> getCraftingFor(AEKey whatToCraft) {
         return this.craftingProviders.getCraftingFor(whatToCraft);
+    }
+
+    public boolean hasTopPriority(AEKey output, IPatternDetails candidate) {
+        return this.craftingProviders.hasTopPriority(output, candidate);
     }
 
     @Override

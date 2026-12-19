@@ -28,7 +28,7 @@ private String gitOutput(List<String> args, String fallback) {
 }
 
 private String defaultModVersion() {
-    def previousTag = gitOutput(['describe', '--tags', '--abbrev=0', '--exclude=dev'], '0.0.0')
+    def previousTag = gitOutput(['describe', '--first-parent', '--tags', '--abbrev=0', '--exclude=dev'], '0.0.0')
     if (previousTag.startsWith('v')) {
         previousTag = previousTag.substring(1)
     }
@@ -395,7 +395,7 @@ def syncDevResourcesToClasses = tasks.register('syncDevResourcesToClasses') {
     dependsOn(tasks.named('processResources'))
     doLast {
         if (tasks.named('processResources').get().destinationDir.canonicalFile == layout.buildDirectory.dir('classes/java/main').get().asFile.canonicalFile) return
-        fileTree(layout.buildDirectory.dir('classes/java/main')) { exclude('**/*.class') }.files.each { delete(it) }
+        fileTree(layout.buildDirectory.dir('classes/java/main')) { exclude('**/*.class', 'cleanmix_version_compatibility.json') }.files.each { delete(it) }
         project.copy {
             from({ tasks.named('processResources').get().destinationDir }) { exclude('**/*.class') }
             into(layout.buildDirectory.dir('classes/java/main'))
