@@ -166,6 +166,9 @@ public class StorageService implements IStorageService, IGridServiceProvider {
             return;
         }
         if (this.cachedStacksNeedUpdate || !this.cacheInitialized) {
+            // A reciprocal bus may already have read the local mounts while our aggregate
+            // was dirty. The first aggregate rebuild does not publish individual deltas.
+            if (this.storage.hasRestrictedViewRead()) invalidateCache();
             return;
         }
 
@@ -316,7 +319,7 @@ public class StorageService implements IStorageService, IGridServiceProvider {
 
     @Override
     public void invalidateCache() {
-        if (!this.cachedStacksNeedUpdate) {
+        if (!this.cachedStacksNeedUpdate || this.storage.hasRestrictedViewRead()) {
             this.cachedStacksNeedUpdate = true;
             if (!this.rebuildingCache) {
                 this.storage.postListUpdate();

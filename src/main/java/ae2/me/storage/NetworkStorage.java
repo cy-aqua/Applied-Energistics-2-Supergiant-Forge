@@ -44,6 +44,40 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 public class NetworkStorage implements MEStorageMonitor {
+    /** Storage buses can expose another network through an unconfigured ME interface. */
+    public interface Bridge extends MEStorageMonitor {
+        void setHostNetwork(@Nullable NetworkStorage host);
+
+        @Nullable
+        NetworkStorage targetNetwork();
+    }
+
+    private final Set<Bridge> bridges = new ReferenceOpenHashSet<>();
+    private boolean restrictedViewRead;
+
+    public boolean hasRestrictedViewRead() {
+        return this.restrictedViewRead;
+    }
+
+    public boolean hasBridgeTo(NetworkStorage network) {
+        for (var bridge : this.bridges) {
+            if (bridge.targetNetwork() == network) return true;
+        }
+        return false;
+    }
+
+    /** A busy grid is not an empty inventory. Callers must retry rather than cache a partial view. */
+    public boolean tryReadForBus(KeyCounter out, @Nullable NetworkStorage requester) {
+        if (requester == this) return true;
+        if (this.mountsInUse) return false;
+        if (requester != null) {
+            this.restrictedViewRead = true;
+            return getAvailableStacksExcluding(out, requester);
+        }
+        getAvailableStacks(out);
+        return true;
+    }
+
     private static final IntComparator PRIORITY_SORTER = (first, second) -> Integer.compare(second, first);
     private final Int2ObjectSortedMap<MountBucket> priorityInventory =
         new Int2ObjectRBTreeMap<>(PRIORITY_SORTER);
@@ -100,6 +134,9 @@ public class NetworkStorage implements MEStorageMonitor {
         }
         var mountedStorage = bucket.add(inventory);
         this.mountsByInventory.computeIfAbsent(inventory, ignored -> new ObjectArrayList<>()).add(mountedStorage);
+        if (inventory instanceof Bridge bridge && this.bridges.add(bridge)) {
+            bridge.setHostNetwork(this);
+        }
     }
 
     public void unmount(MEStorageMonitor inventory) {
@@ -119,6 +156,9 @@ public class NetworkStorage implements MEStorageMonitor {
         var mountedStorages = this.mountsByInventory.remove(inventory);
         if (mountedStorages == null) {
             return;
+        }
+        if (inventory instanceof Bridge bridge && this.bridges.remove(bridge)) {
+            bridge.setHostNetwork(null);
         }
 
         Object[] elements = mountedStorages.elements();
@@ -271,6 +311,11 @@ public class NetworkStorage implements MEStorageMonitor {
      * @return false if an active operation prevented enumeration; the caller must keep its previous cache
      */
     public boolean getAvailableStacksRaw(KeyCounter out) {
+        return getAvailableStacksExcluding(out, null);
+    }
+
+    /** A reciprocal bus must not import the requesting network's own stock through a return bus. */
+    private boolean getAvailableStacksExcluding(KeyCounter out, @Nullable NetworkStorage requester) {
         if (this.mountsInUse) {
             AELog.error("Reentrant raw network storage enumeration; invalidating the storage cache.");
             this.invalidationCallback.run();
@@ -284,6 +329,9 @@ public class NetworkStorage implements MEStorageMonitor {
                 for (int i = 0, size = bucket.liveMountCount; i < size; i++) {
                     var inventory = ((MountedStorage) mounts[i]).inventory;
                     if (isQueuedForRemoval(inventory)) {
+                        continue;
+                    }
+                    if (requester != null && inventory instanceof Bridge bridge && bridge.targetNetwork() == requester) {
                         continue;
                     }
                     this.enumeratingInventory = inventory;
@@ -344,6 +392,7 @@ public class NetworkStorage implements MEStorageMonitor {
     }
 
     public void postListUpdate() {
+        this.restrictedViewRead = false;
         dispatchListeners(null, 0, true);
     }
 

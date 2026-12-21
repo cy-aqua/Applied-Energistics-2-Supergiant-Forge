@@ -49,6 +49,7 @@ import ae2.me.helpers.MachineSource;
 import ae2.me.storage.CompositeStorage;
 import ae2.me.storage.ITickingMonitor;
 import ae2.me.storage.MEInventoryHandler;
+import ae2.me.storage.NetworkStorage;
 import ae2.me.storage.NullInventory;
 import ae2.parts.PartAdjacentApi;
 import ae2.parts.PartModel;
@@ -574,7 +575,23 @@ public class StorageBusPart extends UpgradeablePart
         NO_UPDATE
     }
 
-    protected static class StorageBusInventory extends MEInventoryHandler implements MEStorageMonitor, ITickingMonitor {
+    protected static class StorageBusInventory extends MEInventoryHandler implements NetworkStorage.Bridge, ITickingMonitor {
+        @Nullable
+        private NetworkStorage hostNetwork;
+        private boolean reciprocal;
+
+        @Override
+        public void setHostNetwork(@Nullable NetworkStorage host) {
+            this.hostNetwork = host;
+            this.cacheDirty = true;
+        }
+
+        @Override
+        @Nullable
+        public NetworkStorage targetNetwork() {
+            return getDelegate() instanceof NetworkStorage network ? network : null;
+        }
+
         private final ObjectArrayList<ListenerRegistration> listeners = new ObjectArrayList<>();
         private final ObjectArrayList<ListenerRegistration> listenerDispatchBuffer = new ObjectArrayList<>();
         @Nullable
@@ -750,7 +767,19 @@ public class StorageBusPart extends UpgradeablePart
 
         private KeyCounter refreshTarget() {
             this.targetScratch.reset();
-            getDelegate().getAvailableStacks(this.targetScratch);
+            var target = targetNetwork();
+            this.reciprocal = target != null && this.hostNetwork != null && target.hasBridgeTo(this.hostNetwork);
+            if (target == null) {
+                getDelegate().getAvailableStacks(this.targetScratch);
+            } else if (!target.tryReadForBus(this.targetScratch, this.reciprocal ? this.hostNetwork : null)) {
+                // A guarded read is not an authoritative empty inventory. Keep the last good
+                // snapshot and wake the parent after this traversal, even for sleeping buses.
+                this.cacheDirty = true;
+                if (this.delegateListener != null) {
+                    this.delegateListener.queueInvalidation(false);
+                }
+                return this.targetCache;
+            }
             this.targetScratch.removeZeros();
             var previous = this.targetCache;
             this.targetCache = this.targetScratch;
@@ -931,6 +960,7 @@ public class StorageBusPart extends UpgradeablePart
 
             private final Thread ownerThread = Thread.currentThread();
             private volatile boolean invalidationQueued;
+            private boolean reciprocalCheckQueued;
 
             @Override
             public boolean isValid(Object verificationToken) {
@@ -942,7 +972,7 @@ public class StorageBusPart extends UpgradeablePart
             @Override
             public void onStackChange(AEKey what, long delta) {
                 if (Thread.currentThread() != this.ownerThread) {
-                    queueThreadInvalidation();
+                    queueInvalidation(true);
                     return;
                 }
                 if (delegateListener != this) {
@@ -950,6 +980,16 @@ public class StorageBusPart extends UpgradeablePart
                     return;
                 }
                 if (this.invalidationQueued) {
+                    return;
+                }
+                // Network deltas describe the aggregate, including the excluded return bus.
+                // Re-read the restricted view instead of reflecting those deltas back.
+                if (reciprocal && hostNetwork != null) {
+                    if (hostNetwork.isDispatchingListeners()) {
+                        deferReciprocalCheck();
+                    } else {
+                        markCacheDirty();
+                    }
                     return;
                 }
                 if (processingDelegateCallback || dispatchingListeners) {
@@ -970,11 +1010,15 @@ public class StorageBusPart extends UpgradeablePart
             @Override
             public void onListUpdate() {
                 if (Thread.currentThread() != this.ownerThread) {
-                    queueThreadInvalidation();
+                    queueInvalidation(true);
                     return;
                 }
                 if (delegateListener != this) {
                     AELog.error("Detached storage bus target invalidated its list.");
+                    return;
+                }
+                if (reciprocal && hostNetwork != null && hostNetwork.isDispatchingListeners()) {
+                    deferReciprocalCheck();
                     return;
                 }
                 if (processingDelegateCallback || dispatchingListeners) {
@@ -992,13 +1036,30 @@ public class StorageBusPart extends UpgradeablePart
                 }
             }
 
-            private void queueThreadInvalidation() {
+            private void deferReciprocalCheck() {
+                // A nested notification may be a reflection of our own update, or the only
+                // signal of a real change before the other grid's first aggregate rebuild.
+                // Compare after dispatch so unchanged reflections do not bounce between grids.
+                if (cacheDirty || this.reciprocalCheckQueued) return;
+                this.reciprocalCheckQueued = true;
+                TickHandler.instance().addCallable(null, () -> {
+                    this.reciprocalCheckQueued = false;
+                    if (delegateListener != this || cacheDirty) return;
+                    var previous = refreshTarget();
+                    if (hasDifference(previous, targetCache)) requestListUpdate();
+                });
+            }
+
+            private void queueInvalidation(boolean wrongThread) {
                 if (INVALIDATION_QUEUED.compareAndSet(this, false, true)) {
-                    AELog.error("Storage bus target invoked a callback from the wrong thread; queuing a server-thread invalidation.");
+                    if (wrongThread) {
+                        AELog.error("Storage bus target invoked a callback from the wrong thread; queuing a server-thread invalidation.");
+                    }
                     if (!TickHandler.instance().tryAddCallable(null, () -> {
                         this.invalidationQueued = false;
                         if (delegateListener == this) {
-                            markCacheDirty();
+                            cacheDirty = true;
+                            requestListUpdate();
                         }
                     })) {
                         this.invalidationQueued = false;
