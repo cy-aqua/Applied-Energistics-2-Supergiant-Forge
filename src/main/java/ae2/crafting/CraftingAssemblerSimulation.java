@@ -182,8 +182,9 @@ public final class CraftingAssemblerSimulation {
     @Nullable Result select(ICraftingInventory inventory, boolean allowMissing,
                             @Nullable List<GenericStack> craftableInputs) {
         if (CraftingCalculation.isCalculationThread()) {
-            if (inventory instanceof IndexedInventory
-                || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class) {
+            // Even reading a third-party input descriptor may execute world-dependent code.
+            if (pattern.getClass() == AECraftingPattern.class && (inventory instanceof IndexedInventory
+                || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class)) {
                 var probe = trySelectCached(inventory, allowMissing, craftableInputs);
                 if (probe != CACHE_MISS) {
                     if (probe instanceof Result result) return result;
@@ -485,6 +486,9 @@ public final class CraftingAssemblerSimulation {
     }
 
     boolean hasFixedResultWithoutRemainders() {
+        if (CraftingCalculation.isCalculationThread() && pattern.getClass() != AECraftingPattern.class) {
+            return CraftingCalculation.runOnMainThread(this::hasFixedResultWithoutRemainders);
+        }
         for (var input : pattern.getInputs()) {
             if (input.possibleInputs().length > 1) return false;
         }
@@ -561,6 +565,9 @@ public final class CraftingAssemblerSimulation {
     }
 
     String describePattern() {
+        if (CraftingCalculation.isCalculationThread() && pattern.getClass() != AECraftingPattern.class) {
+            return CraftingCalculation.runOnMainThread(this::describePattern);
+        }
         var detail = new StringBuilder("patternClass=").append(pattern.getClass().getName())
             .append(", definition=").append(pattern.getDefinition().toTag())
             .append(", expectedOutput=").append(describeStack(pattern.getPrimaryOutput())).append(", declaredInputs=[");

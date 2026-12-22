@@ -57,11 +57,11 @@ public final class CraftingSeedReservations {
         var returns = new ObjectArrayList<KeyCounter>(activeCount);
         for (int i = 0; i < activeCount; i++) {
             var pattern = (IPatternDetails) activeElements[i];
-            for (var output : pattern.getOutputs()) edges.get(material(materials, edges, output.what())).add(i);
+            for (var output : CraftingCpuReplay.read(pattern, pattern::getOutputs)) edges.get(material(materials, edges, output.what())).add(i);
             var returned = returnedInputs(pattern);
             returns.add(returned);
             for (var key : returned.keySet()) edges.get(material(materials, edges, key)).add(i);
-            for (var input : pattern.getInputs()) {
+            for (var input : CraftingCpuReplay.replayInputs(pattern)) {
                 for (var possible : input.possibleInputs()) {
                     edges.get(i).add(material(materials, edges, possible.what()));
                 }
@@ -75,7 +75,7 @@ public final class CraftingSeedReservations {
         for (int i = 0; i < activeCount; i++) {
             var pattern = (IPatternDetails) activeElements[i];
             var claims = new KeyCounter();
-            for (var input : pattern.getInputs()) {
+            for (var input : CraftingCpuReplay.replayInputs(pattern)) {
                 for (var possible : input.possibleInputs()) {
                     if (component[i] == component[materials.getInt(possible.what())]) {
                         claims.add(possible.what(), KeyAmounts.multiply(possible.what(), possible.amount(), input.getMultiplier()));
@@ -87,7 +87,7 @@ public final class CraftingSeedReservations {
                 if (members[component[i]] == 1) {
                     this.singlePatternCycles.add(pattern);
                     var returned = new KeyCounter();
-                    for (var output : pattern.getOutputs()) returned.add(output.what(), output.amount());
+                    for (var output : CraftingCpuReplay.read(pattern, pattern::getOutputs)) returned.add(output.what(), output.amount());
                     returned.addAll(returns.get(i));
                     // A partially returned input shrinks on each craft. Keep enough to finish all pending crafts,
                     // including the last craft's seed, or outsiders can leave a balanced but unstartable tail.
@@ -132,7 +132,7 @@ public final class CraftingSeedReservations {
                 if (generic != null) result.add(generic.what(), generic.amount());
             }
         } else {
-            for (var input : pattern.getInputs()) {
+            for (var input : CraftingCpuReplay.replayInputs(pattern)) {
                 for (var possible : input.possibleInputs()) {
                     var container = input.getRemainingKey(possible.what());
                     if (container != null) result.add(container, input.getMultiplier());

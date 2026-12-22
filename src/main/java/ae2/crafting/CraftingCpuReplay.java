@@ -30,6 +30,7 @@ import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Reference2IntMap;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import net.minecraft.world.World;
 import org.jetbrains.annotations.Nullable;
 
@@ -37,7 +38,9 @@ import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.ObjLongConsumer;
+import java.util.function.Supplier;
 
 /**
  * Replays a plan the way a crafting CPU runs it. The CPU starts with the used, emitted and missing items of the plan
@@ -100,6 +103,50 @@ final class CraftingCpuReplay {
     private boolean exactCertificate = true;
     private Object2ObjectMap<ObjectOpenHashSet<IPatternDetails>, WindowGroup> windowComponents = new Object2ObjectOpenHashMap<>();
 
+    // Identity matters: neither a single template nor a third-party equality implementation proves safety.
+    private final Set<IPatternDetails.IInput> exactInputs = new ReferenceOpenHashSet<>();
+
+    private static boolean nativeDescriptor(IPatternDetails pattern) {
+        return !(pattern instanceof IAssemblerPattern) || pattern.getClass() == AECraftingPattern.class;
+    }
+
+    static <T> T read(IPatternDetails pattern, Supplier<T> getter) {
+        return nativeDescriptor(pattern) ? getter.get() : CraftingCalculation.runOnMainThread(getter);
+    }
+
+    // Keep dynamic accessors live. Never probe a foreign input on the worker to decide if it needs a handoff.
+    static IPatternDetails.IInput[] replayInputs(IPatternDetails pattern) {
+        if (nativeDescriptor(pattern) || !CraftingCalculation.isCalculationThread()) return pattern.getInputs();
+        return CraftingCalculation.runOnMainThread(() -> {
+            var raw = pattern.getInputs();
+            var inputs = new IPatternDetails.IInput[raw.length];
+            for (int i = 0; i < raw.length; i++) inputs[i] = new MainThreadInput(raw[i]);
+            return inputs;
+        });
+    }
+
+    private record MainThreadInput(IPatternDetails.IInput delegate) implements IPatternDetails.IInput {
+        @Override
+        public GenericStack[] possibleInputs() {
+            return CraftingCalculation.runOnMainThread(delegate::possibleInputs);
+        }
+
+        @Override
+        public long getMultiplier() {
+            return CraftingCalculation.runOnMainThread(delegate::getMultiplier);
+        }
+
+        @Override
+        public boolean isValid(AEKey key, World world) {
+            return CraftingCalculation.runOnMainThread(() -> delegate.isValid(key, world));
+        }
+
+        @Override
+        public AEKey getRemainingKey(AEKey key) {
+            return CraftingCalculation.runOnMainThread(() -> delegate.getRemainingKey(key));
+        }
+    }
+
     private CraftingCpuReplay(CraftingCalculation calculation, ICraftingPlan plan, KeyCounter extra) {
         this.calculation = calculation;
         this.level = calculation.getLevel();
@@ -136,8 +183,13 @@ final class CraftingCpuReplay {
                 index(output.what());
             }
             boolean deferNonDefault = batchRemainders && task.pattern instanceof IAssemblerPattern assembler
-                && assembler.canSubstitute();
+                && read(assembler, assembler::canSubstitute);
             for (var input : task.inputs) {
+                if (!(task.pattern instanceof IAssemblerPattern)
+                    || task.pattern.getClass() == AECraftingPattern.class
+                        && ((AECraftingPattern) task.pattern).exactCandidate(input) != null) {
+                    this.exactInputs.add(input);
+                }
                 var possibleInputs = input.possibleInputs();
                 for (int p = 0; p < possibleInputs.length; p++) {
                     var possible = possibleInputs[p];
@@ -236,7 +288,7 @@ final class CraftingCpuReplay {
     static boolean validatesNativeRecipes(ICraftingPlan plan, CraftingCalculation calculation) throws InterruptedException {
         for (var pattern : plan.patternTimes().keySet()) {
             // A secondary output can close a resource cycle absent from the primary-output graph.
-            if (pattern.getOutputs().size() != 1) return false;
+            if (read(pattern, pattern::getOutputs).size() != 1) return false;
             if (pattern instanceof IAssemblerPattern assembler) {
                 calculation.handlePausing();
                 if (!calculation.assemblerSimulation(assembler).hasFixedResultWithoutRemainders()) {
@@ -279,7 +331,7 @@ final class CraftingCpuReplay {
                 var pending = CollectionLoops.findFirst(replay.tasks, task -> task.remaining > 0).orElseThrow();
                 throw CraftingCalculationFailure.withDetails(PlayerMessages.CraftingRecipeStalled,
                     plan.finalOutput().what().getDisplayName().createCopy(), Long.toString(plan.finalOutput().amount()),
-                    pending.pattern.getPrimaryOutput().what().getDisplayName().createCopy(), Long.toString(pending.remaining));
+                    read(pending.pattern, pending.pattern::getPrimaryOutput).what().getDisplayName().createCopy(), Long.toString(pending.remaining));
             }
             extra.addAll(shortages);
         }
@@ -303,7 +355,7 @@ final class CraftingCpuReplay {
             var pattern = entry.getKey();
             if (pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern)) return null;
             long times = entry.getLongValue();
-            for (var input : pattern.getInputs()) {
+            for (var input : replayInputs(pattern)) {
                 var options = input.possibleInputs();
                 long multiplier = input.getMultiplier();
                 if (options.length != 1) {
@@ -321,7 +373,7 @@ final class CraftingCpuReplay {
                 var remaining = input.getRemainingKey(first.what());
                 if (remaining != null) balance.add(remaining, 1, multiplier, times);
             }
-            CollectionLoops.forEach(pattern.getOutputs(), output -> balance.add(output.what(), output.amount(), 1, times));
+            CollectionLoops.forEach(read(pattern, pattern::getOutputs), output -> balance.add(output.what(), output.amount(), 1, times));
         }
         balance.add(plan.finalOutput().what(), plan.finalOutput().amount(), 1, -1);
         return balance.deficits();
@@ -416,21 +468,21 @@ final class CraftingCpuReplay {
     private static boolean staticProcessingPlan(ICraftingPlan plan) {
         for (var iterator = Object2LongMaps.fastIterator(plan.patternTimes()); iterator.hasNext(); ) {
             var pattern = iterator.next().getKey();
-            if (!pattern.supportsStaticExecution() || pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern))
+            if (!read(pattern, pattern::supportsStaticExecution) || pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern))
                 return false;
-            for (var input : pattern.getInputs()) {
+            for (var input : replayInputs(pattern)) {
                 var options = input.possibleInputs();
                 if (options.length != 1 || options[0].amount() <= 0 || input.getMultiplier() <= 0
                     || input.getRemainingKey(options[0].what()) != null) return false;
             }
-            if (CollectionLoops.anyMatch(pattern.getOutputs(), output -> output.amount() <= 0)) return false;
+            if (CollectionLoops.anyMatch(read(pattern, pattern::getOutputs), output -> output.amount() <= 0)) return false;
         }
         return true;
     }
 
     private static boolean conflicts(IPatternDetails pattern, ObjectOpenHashSet<AEKey> inputs, ObjectOpenHashSet<AEKey> outputs) {
-        for (var input : pattern.getInputs()) if (outputs.contains(input.possibleInputs()[0].what())) return true;
-        return CollectionLoops.anyMatch(pattern.getOutputs(), output -> inputs.contains(output.what()));
+        for (var input : replayInputs(pattern)) if (outputs.contains(input.possibleInputs()[0].what())) return true;
+        return CollectionLoops.anyMatch(read(pattern, pattern::getOutputs), output -> inputs.contains(output.what()));
     }
 
     private CraftingFlow flow(IPatternDetails pattern) {
@@ -440,11 +492,11 @@ final class CraftingCpuReplay {
     private CraftingFlow flow(Task task) {
         if (task.flow != null) return task.flow;
         var p = task.pattern;
-        var structure = this.calculation.patternStructure(p);
+        var structure = read(p, () -> this.calculation.patternStructure(p));
         if (structure != null) return task.flow = CraftingFlow.of(this.flowIndex, structure.delta, structure.inputs);
         var delta = new AEKey2LongMap.CheckedOpenHashMap();
         var peak = KeyCounter.checked();
-        for (var input : p.getInputs()) {
+        for (var input : replayInputs(p)) {
             var first = input.possibleInputs()[0];
             long amount = KeyAmounts.multiply(first.what(), first.amount(), input.getMultiplier());
             peak.add(first.what(), amount);
@@ -452,7 +504,7 @@ final class CraftingCpuReplay {
             var returned = input.getRemainingKey(first.what());
             if (returned != null) delta.addTo(returned, input.getMultiplier());
         }
-        CollectionLoops.forEach(p.getOutputs(), output -> delta.addTo(output.what(), output.amount()));
+        CollectionLoops.forEach(read(p, p::getOutputs), output -> delta.addTo(output.what(), output.amount()));
         return task.flow = CraftingFlow.of(this.flowIndex, delta, peak);
     }
 
@@ -862,11 +914,11 @@ final class CraftingCpuReplay {
             var task = ((Task) this.taskElements[i]);
             var pattern = task.pattern;
             if (pattern instanceof IAssemblerPattern assembler) {
-                boolean hasFluidSub = assembler.canSubstituteFluids()
+                boolean hasFluidSub = read(assembler, assembler::canSubstituteFluids)
                     && (pattern.getClass() != AECraftingPattern.class
                         || ((AECraftingPattern) pattern).hasFluidSubstitutedInput());
                 if (hasFluidSub) return false;
-                if (assembler.canSubstitute()) {
+                if (read(assembler, assembler::canSubstitute)) {
                     if (pattern.getClass() != AECraftingPattern.class) return false;
                     for (var input : task.inputs) {
                         var possible = input.possibleInputs();
@@ -982,7 +1034,7 @@ final class CraftingCpuReplay {
                 else {
                     parallel.add(step);
                     for (var input : task.inputs) parallelInputs.add(input.possibleInputs()[0].what());
-                    CollectionLoops.forEach(task.pattern.getOutputs(), output -> parallelOutputs.add(output.what()));
+                    CollectionLoops.forEach(read(task.pattern, task.pattern::getOutputs), output -> parallelOutputs.add(output.what()));
                 }
                 task.remaining = 0;
             } else {
@@ -1586,7 +1638,7 @@ final class CraftingCpuReplay {
     private ObjectArrayList<GenericStack> candidates(IPatternDetails.IInput input) {
         var result = this.candidates.get(input);
         if (result == null) {
-            if (CraftingCalculation.isCalculationThread() && input.possibleInputs().length > 1) {
+            if (CraftingCalculation.isCalculationThread() && !this.exactInputs.contains(input)) {
                 result = CraftingCalculation.runOnMainThread(() -> computeCandidates(input));
             } else {
                 result = computeCandidates(input);
@@ -1770,9 +1822,9 @@ final class CraftingCpuReplay {
         Task(IPatternDetails pattern, long remaining) {
             this.pattern = pattern;
             this.singleStep = new CraftingDispatchOrder.Step(pattern, 1);
-            this.inputs = pattern.getInputs();
+            this.inputs = replayInputs(pattern);
             this.demand = pattern instanceof AECraftingPattern nativePattern ? ExactDemand.capture(nativePattern) : null;
-            var outputs = pattern.getOutputs();
+            var outputs = read(pattern, pattern::getOutputs);
             if (outputs instanceof ObjectArrayList<?> list) {
                 this.outputs = list.elements();
                 this.outputCount = list.size();

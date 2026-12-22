@@ -79,7 +79,14 @@ public class AECraftingPattern implements IAssemblerPattern {
             // inherit the exact standard per-slot ingredient matching contract. Any subclass overriding
             // matches(), getIngredients(), or checkMatch() retains the conservative fallback.
             for (Class<?> current = type; current != null && current != base; current = current.getSuperclass()) {
-                for (var method : current.getDeclaredMethods()) {
+                java.lang.reflect.Method[] methods;
+                try {
+                    methods = current.getDeclaredMethods();
+                } catch (LinkageError missingSignature) {
+                    // An unrelated optional method type may be absent on this side. Keep full grid validation.
+                    return Boolean.FALSE;
+                }
+                for (var method : methods) {
                     var params = method.getParameterTypes();
                     if (params.length == 2 && params[0] == InventoryCrafting.class && params[1] == World.class
                         && method.getReturnType() == boolean.class) return Boolean.FALSE;
