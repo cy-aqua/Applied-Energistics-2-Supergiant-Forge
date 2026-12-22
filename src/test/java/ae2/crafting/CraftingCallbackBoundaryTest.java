@@ -335,6 +335,37 @@ public class CraftingCallbackBoundaryTest extends CraftingRecipeTestSupport {
             "isValid", "getOutputs", "canSubstitute", "fillCraftingGrid", "assemble")), calls.toString());
     }
 
+    @Test
+    void batchCalculationWithForeignAssemblerStaysOnTick() throws Exception {
+        var f = new Fixture();
+        var rule = f.rule("batch_calc_fixed", item(Items.CARROT), false,
+            new Slot[]{exact(charge(3))}, CraftingRemainderFixtures::remaining);
+        var pattern = foreign(rule.pattern);
+        var net = new CraftingTestNetwork();
+        net.addPattern(pattern, 0);
+        net.store(charge(3), 2);
+        var target = new GenericStack(item(Items.CARROT), 2);
+        var provider = new TemporaryPseudoCraftingProvider(List.of(target), List.of(new GenericStack(item(Items.APPLE), 1)));
+
+        calls.clear();
+        var batchPlan = net.planBatch(List.of(target), provider);
+        assertTrue(batchPlan.missingItems().isEmpty(), batchPlan.missingItems().toString());
+        assertEquals(2L, batchPlan.patternTimes().getLong(pattern));
+        assertEquals(2L, batchPlan.usedItems().get(charge(3)));
+        assertTrue(calls.containsAll(List.of("getDefinition", "getInputs", "possibleInputs", "getMultiplier",
+            "getOutputs", "canSubstitute", "canSubstituteFluids", "fillCraftingGrid", "assemble",
+            "getRemainingItems")), calls.toString());
+
+        // BatchCraftingPlan.combine() must also route foreign pattern descriptor reads off the worker thread.
+        var subPlan = net.plan(item(Items.CARROT), 2);
+        var job = net.calculation(item(Items.CARROT), 2);
+        calls.clear();
+        var combined = worker(job, true, () -> BatchCraftingPlan.combine(
+            new GenericStack(item(Items.APPLE), 1), List.of(subPlan), List.of(provider)));
+        assertEquals(2L, combined.patternTimes().getLong(pattern));
+        assertTrue(calls.containsAll(List.of("getPrimaryOutput", "getOutputs")), calls.toString());
+    }
+
     public static class OptionalType {}
 
     public static class OptionalRecipe extends ShapedOreRecipe {

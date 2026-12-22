@@ -97,7 +97,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
             }
             tasks.put(pattern, count);
             // A real craft of the displayed output belongs to a dependency, never to the player's final delivery.
-            var outputs = pattern.getOutputs();
+            var outputs = CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs);
             for (int i = 0, size = outputs.size(); i < size; i++) {
                 var produced = outputs.get(i);
                 if (output.what().matches(produced)) {
@@ -195,7 +195,8 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
             for (var entryIterator = Object2LongMaps.fastIterator(subPlan.patternTimes()); entryIterator.hasNext(); ) {
                 var entry = entryIterator.next();
                 var pattern = entry.getKey();
-                patternTimes.put(pattern, KeyAmounts.add(pattern.getPrimaryOutput().what(),
+                var primary = CraftingCalculation.readPatternDescriptor(pattern, pattern::getPrimaryOutput);
+                patternTimes.put(pattern, KeyAmounts.add(primary.what(),
                     patternTimes.getLong(pattern), entry.getLongValue()));
             }
             bytes = LongMath.saturatedAdd(bytes, subPlan.bytes());
@@ -207,7 +208,9 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
         // only needed while it is pushed, they are returned to the CPU afterwards, so the sub-plans stay their owners.
         for (int i = 0, size = providers.size(); i < size; i++) {
             CollectionLoops.forEach(providers.get(i).getAvailablePatterns(), pattern ->
-                patternTimes.put(pattern, KeyAmounts.add(pattern.getPrimaryOutput().what(), patternTimes.getLong(pattern), 1)));
+                patternTimes.put(pattern, KeyAmounts.add(
+                    CraftingCalculation.readPatternDescriptor(pattern, pattern::getPrimaryOutput).what(),
+                    patternTimes.getLong(pattern), 1)));
         }
         bytes = LongMath.saturatedAdd(bytes, 8);
 
