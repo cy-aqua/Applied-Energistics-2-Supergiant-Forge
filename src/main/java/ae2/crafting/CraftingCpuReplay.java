@@ -12,6 +12,7 @@ import ae2.api.stacks.KeyAmounts;
 import ae2.api.stacks.KeyCounter;
 import ae2.core.localization.PlayerMessages;
 import ae2.crafting.inv.ICraftingInventory;
+import ae2.crafting.pattern.AECraftingPattern;
 import ae2.helpers.patternprovider.PseudoPatternDetails;
 import ae2.util.CollectionLoops;
 
@@ -1225,10 +1226,60 @@ final class CraftingCpuReplay {
         this.passDelta.addTo(key, amount);
     }
 
+    // One replay task, one decoded pattern. Only an exact stock failure has a complete
+    // dependency set. Do not memoize a rejected grid, a callback failure or a search limit.
+    static final class ExactDemand {
+        private final IPatternDetails.IInput[] slots;
+        private final GenericStack[] templates;
+        private final KeyCounter needed = KeyCounter.checked();
+        private boolean blocked;
+
+        private ExactDemand(IPatternDetails.IInput[] inputs) {
+            slots = inputs.clone();
+            templates = new GenericStack[inputs.length];
+        }
+
+        static @Nullable ExactDemand capture(AECraftingPattern pattern) {
+            if (pattern.getClass() != AECraftingPattern.class) return null;
+            var demand = new ExactDemand(pattern.getInputs());
+            for (int i = 0; i < demand.slots.length; i++) {
+                var input = demand.slots[i];
+                var stack = pattern.exactCandidate(input);
+                if (stack == null || stack.amount() <= 0 || input.getMultiplier() <= 0) return null;
+                demand.templates[i] = stack;
+                long units = input.getMultiplier();
+                if (stack.amount() > (Long.MAX_VALUE - demand.needed.get(stack.what())) / units) return null;
+                demand.needed.add(stack.what(), stack.amount() * units);
+            }
+            return demand;
+        }
+
+        boolean insufficient(AECraftingPattern pattern, ICraftingInventory stock) {
+            var current = pattern.getInputs();
+            if (current.length != slots.length) return false;
+            for (int i = 0; i < slots.length; i++) {
+                if (current[i] != slots[i] || pattern.exactCandidate(current[i]) != templates[i]) return false;
+            }
+            // Re-prove against current net stock, including cycle reservations, on every visit.
+            // No generation counter or stale partial missing set can suppress a newly feasible craft.
+            boolean shortNow = false;
+            for (var e : needed) {
+                long n = e.getLongValue();
+                if (stock.extract(e.getKey(), n, Actionable.SIMULATE) < n) shortNow = true;
+            }
+            if (shortNow) Perf176.hit(blocked ? "blocked" : "precheck", pattern);
+            blocked = shortNow;
+            return shortNow;
+        }
+    }
+
     // What one craft takes from the current inventory, or null when it cannot run
     private @Nullable Taken takeOnce(Task task) {
         var pattern = task.pattern;
         if (pattern instanceof IAssemblerPattern && CraftingCalculation.isCalculationThread()) {
+            // Keep the first handoff: shortages() needs the initialized simulator for missing mode.
+            if (task.assemblerSimulation != null && task.demand != null
+                && task.demand.insufficient((AECraftingPattern) pattern, view(task))) return null;
             return CraftingCalculation.runOnMainThread(() -> takeOnce(task));
         }
         Perf176.hit("takeOnce",pattern); var keys = this.takenKeys;
@@ -1519,6 +1570,7 @@ final class CraftingCpuReplay {
         KeyCounter consumed;
         KeyCounter lastReturns;
         CraftingAssemblerSimulation assemblerSimulation;
+        final @Nullable ExactDemand demand;
         CraftingAssemblerSimulation.Result lastAssemblerResult;
         CraftingAssemblerSimulation.Result previousAssemblerResult;
         ICraftingInventory view;
@@ -1528,6 +1580,7 @@ final class CraftingCpuReplay {
             this.pattern = pattern;
             this.singleStep = new CraftingDispatchOrder.Step(pattern, 1);
             this.inputs = pattern.getInputs();
+            this.demand = pattern instanceof AECraftingPattern nativePattern ? ExactDemand.capture(nativePattern) : null;
             var outputs = pattern.getOutputs();
             if (outputs instanceof ObjectArrayList<?> list) {
                 this.outputs = list.elements();

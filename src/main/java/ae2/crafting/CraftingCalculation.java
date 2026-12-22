@@ -3349,6 +3349,13 @@ public class CraftingCalculation {
      * @return true if this needs more simulation
      */
     public boolean simulateFor(int micros) {
+        if (!Perf176.active) return simulateSlice(micros);
+        long start = System.nanoTime();
+        try { return simulateSlice(micros); }
+        finally { Perf176.add("mainSlice", System.nanoTime() - start); }
+    }
+
+    private boolean simulateSlice(int micros) {
         synchronized (this.monitor) {
             if (this.done || this.cancelled) {
                 return false;
