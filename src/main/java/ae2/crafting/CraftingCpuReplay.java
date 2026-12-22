@@ -341,7 +341,7 @@ final class CraftingCpuReplay {
      */
     private static CraftingCpuReplay execute(ICraftingPlan plan, CraftingCalculation calculation,
                                              KeyCounter extra, boolean required) throws InterruptedException {
-        if (!required && plan instanceof CraftingPlan concrete && staticProcessingPlan(plan)) {
+        Perf176.add("execute",0); if (!required && plan instanceof CraftingPlan concrete && staticProcessingPlan(plan)) {
             var candidate = new CraftingCpuReplay(calculation, plan, extra);
             try {
                 if (candidate.runComponents(concrete)) {
@@ -365,17 +365,17 @@ final class CraftingCpuReplay {
         return replay;
     }
 
-    private static boolean staticProcessingPlan(ICraftingPlan plan) {
+    private static boolean staticProcessingPlan(ICraftingPlan plan) { Perf176.add("staticChecks",0);
         for (var iterator = Object2LongMaps.fastIterator(plan.patternTimes()); iterator.hasNext(); ) {
             var pattern = iterator.next().getKey();
             if (!pattern.supportsStaticExecution() || pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern))
-                return false;
+                return Perf176.hit(pattern instanceof IAssemblerPattern?"staticAssembler":PseudoPatternDetails.isPseudo(pattern)?"staticPseudo":"staticUnsupported",pattern);
             for (var input : pattern.getInputs()) {
                 var options = input.possibleInputs();
                 if (options.length != 1 || options[0].amount() <= 0 || input.getMultiplier() <= 0
-                    || input.getRemainingKey(options[0].what()) != null) return false;
+                    || input.getRemainingKey(options[0].what()) != null) return Perf176.hit(options.length!=1?"staticOptions":options[0].amount()<=0?"staticAmount":input.getMultiplier()<=0?"staticMultiplier":"staticReturn",pattern);
             }
-            if (CollectionLoops.anyMatch(pattern.getOutputs(), output -> output.amount() <= 0)) return false;
+            if (CollectionLoops.anyMatch(pattern.getOutputs(), output -> output.amount() <= 0)) return Perf176.hit("staticOutput",pattern);
         }
         return true;
     }
@@ -846,7 +846,7 @@ final class CraftingCpuReplay {
         for (int i = 0; i < materialCount; i++) held[i] = this.inventory.getLong(materials[i]);
         var wakeups = new StaticWakeups(materialCount);
         int remainingTasks = this.indexedTasks.length;
-        for (int pass = 0; pass < this.maximumPasses; pass++) {
+        for (int pass = 0; pass < this.maximumPasses; pass++) { Perf176.add("passes",0);
             if (remainingTasks == 0) {
                 storeStaticInventory(materials, held);
                 return true;
@@ -924,7 +924,7 @@ final class CraftingCpuReplay {
         var previousCrafted = new ObjectArrayList<Task>(this.tasks.size());
         var previousDelta = new AEKey2LongMap.CheckedOpenHashMap(this.tasks.size());
         var idle = new ObjectArrayList<Task>();
-        for (int pass = 0; pass < this.maximumPasses; pass++) {
+        for (int pass = 0; pass < this.maximumPasses; pass++) { Perf176.add("passes",0);
             if (this.recordDispatchOrder || captureWindow) this.passOrder = new ObjectArrayList<>();
             crafted.clear();
             idle.clear();
@@ -1231,7 +1231,7 @@ final class CraftingCpuReplay {
         if (pattern instanceof IAssemblerPattern && CraftingCalculation.isCalculationThread()) {
             return CraftingCalculation.runOnMainThread(() -> takeOnce(task));
         }
-        var keys = this.takenKeys;
+        Perf176.hit("takeOnce",pattern); var keys = this.takenKeys;
         var containers = this.takenContainers;
         keys.clear();
         containers.clear();

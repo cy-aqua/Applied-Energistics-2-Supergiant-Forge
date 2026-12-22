@@ -670,7 +670,7 @@ public class CraftingTreeProcess {
      */
     private long requestAssembler(CraftingSimulationState inventory, long requested, boolean partial)
         throws InterruptedException, CraftBranchFailure {
-        long done = 0;
+        Perf176.hit("requestAssembler",details); long done = 0;
         while (done < requested) {
             this.job.handlePausing();
             var marker = this.job.createCalculationMarker();

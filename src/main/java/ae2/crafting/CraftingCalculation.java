@@ -279,6 +279,11 @@ public class CraftingCalculation {
     }
 
     private static CraftingPerformanceListener createPerformanceListener() {
+        if (Perf176.active) return new CraftingPerformanceListener(){
+            public boolean isEnabled(){return true;}
+            public void stage(String name,long nanos){Perf176.add(name,nanos);}
+            public void finish(long nanos,CraftingCalculation c){Perf176.add("total",nanos);}
+        };
         return AEConfig.instance().isCraftingPerformanceLogEnabled()
             ? new LoggingCraftingPerformanceListener() : CraftingPerformanceListener.NOOP;
     }
@@ -382,7 +387,13 @@ public class CraftingCalculation {
      */
     public static <T> T runOnMainThread(Supplier<T> action) {
         var calculation = ACTIVE_CALCULATION.get();
-        return calculation == null ? action.get() : calculation.handOff(action);
+        if (calculation == null) return action.get();
+        long started=System.nanoTime();
+        try { return calculation.handOff(() -> {
+            long entered=System.nanoTime();
+            Perf176.add("queue",entered-started);
+            try {return action.get();} finally {Perf176.add("main",System.nanoTime()-entered);}
+        }); } finally { Perf176.add("runOnMainThread",System.nanoTime()-started); }
     }
 
     private static Set<AEKey> keysOf(KeyCounter counter) {
@@ -556,7 +567,7 @@ public class CraftingCalculation {
     private NetworkCraftingSimulationState createNetworkInventory(IStorageService storage) {
         // Fetch the cached network inventory exactly once: fetching may trigger an expensive full rebuild when the
         // cache is dirty, so it must not happen once per snapshot branch.
-        var cached = storage.getCachedInventory();
+        var cached = Perf176.active ? Perf176.stock : storage.getCachedInventory();
 
         var service = graphCacheService();
         var closure = service == null ? null : service.peekSimulationClosure(this.output);
@@ -2186,6 +2197,7 @@ public class CraftingCalculation {
      * keep the preferred producers unless a tied choice reduces a shortage without increasing any other.
      */
     private CraftingPlan tryAlternatives(CraftingPlan original, long productionAmount) throws InterruptedException {
+        if(Perf176.active){Perf176.add("tryAlternatives",0); original.missingItems().forEach((k,v)->Perf176.alternatives.merge(k,1,Integer::sum));}
         var priorityGraph = this.graph;
         var search = new AlternativeSearch(original, productionAmount);
         var scarcity = new Object2DoubleOpenHashMap<AEKey>();
@@ -2196,7 +2208,7 @@ public class CraftingCalculation {
             for (int round = 0; round < ALTERNATIVE_ROUNDS; round++) {
                 plan.missingItems().forEach((key, amount) -> scarcity.addTo(key, 1));
                 var choices = timed("choosePatterns", () -> pricing.choosePatterns(priorityGraph, scarcity, original));
-                if (choices.isEmpty()) break;
+                if(Perf176.active)choices.values().forEach(p->Perf176.hit("choice",p)); if (choices.isEmpty()) break;
                 if (round == 0 && choices.size() > 1) {
                     // First keep switches that do not introduce another scarce input. Aggregate prices
                     // alone can trade away one missing material for a larger shortage of another.

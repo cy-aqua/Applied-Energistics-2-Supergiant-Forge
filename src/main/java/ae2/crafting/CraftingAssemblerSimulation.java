@@ -118,6 +118,16 @@ public final class CraftingAssemblerSimulation {
         if (CraftingCalculation.isCalculationThread()) {
             return CraftingCalculation.runOnMainThread(() -> select(inventory, allowMissing, craftableInputs));
         }
+        long started=System.nanoTime();
+        try {
+            var result=measured(inventory,allowMissing,craftableInputs);
+            if(Perf176.active && result!=null && !result.returned().isEmpty())
+                result.returned().forEach((k,n)->Perf176.returns.add("RETURN_OPTION "+pattern.getPrimaryOutput()+" "+n+" "+k.toTag()));
+            return result;
+        }
+        finally {Perf176.add("select",System.nanoTime()-started);Perf176.hit("select",pattern);}
+    }
+    private Result measured(ICraftingInventory inventory, boolean allowMissing,List<GenericStack> craftableInputs){
         lastFailure = null;
         var inputs = pattern.getInputs();
         long capacity = 0;
@@ -139,7 +149,7 @@ public final class CraftingAssemblerSimulation {
                 var possible = declared[p];
                 if (p > 0 && possible.equals(declared[0])) continue;
                 for (var key : inventory.findFuzzyTemplates(possible.what())) {
-                    templatesSeen++;
+                    templatesSeen++;Perf176.hit("scan",pattern);
                     if (!available.containsKey(key)) {
                         available.put(key, inventory.extract(key, capacity, Actionable.SIMULATE));
                     }
@@ -172,6 +182,7 @@ public final class CraftingAssemblerSimulation {
                 }
                 if (!options.contains(first)) options.add(first);
             }
+            if(Perf176.active)for(var o:options)Perf176.hit("option",pattern);
             if (options.isEmpty()) {
                 lastFailure = new SelectionFailure(PlayerMessages.CraftingNoInputCandidate, slot, allowMissing,
                     available, null, null, 0, 0, templatesSeen, understockedTemplates, invalidTemplates);
@@ -184,6 +195,7 @@ public final class CraftingAssemblerSimulation {
         // crafts without changing this search. New variants, depleted inputs and missing-item mode remain in the key.
         var selection = new Selection(choices, available, allowMissing, craftableInputs);
         var cachedSelection = selections.get(selection);
+        if(cachedSelection!=null)Perf176.hit("cache",pattern);
         if (cachedSelection instanceof Result result) return result;
         if (cachedSelection instanceof SelectionFailure failure) {
             lastFailure = failure;
@@ -545,7 +557,7 @@ public final class CraftingAssemblerSimulation {
         void visit(int depth, long missing) {
             if (missing > bestMissing || completeChoices >= MAX_GRID_CHOICES) return;
             if (depth == order.length) {
-                if (++completeChoices > MAX_GRID_CHOICES) return;
+                Perf176.hit("grid",pattern);if (++completeChoices > MAX_GRID_CHOICES) return;
                 var key = new ObjectArrayList<List<GenericStack>>(selected.length);
                 for (var bag : selected) {
                     var stacks = new ObjectArrayList<GenericStack>();
