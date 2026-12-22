@@ -57,6 +57,41 @@ public class AECraftingPattern implements IAssemblerPattern {
     private final Input[] inputs;
     private final ItemStack output;
     private final List<GenericStack> outputsArray;
+    private final int sparseWidth;
+    private final int sparseHeight;
+    private final int sparseLeftOffset;
+    private final int sparseTopOffset;
+
+    private static final ClassValue<Boolean> STANDARD_INGREDIENT_MATCHING = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            if (type == ShapedRecipes.class || type == ShapelessRecipes.class
+                || type == ShapedOreRecipe.class || type == ShapelessOreRecipe.class) {
+                return Boolean.TRUE;
+            }
+            Class<?> base;
+            if (ShapedOreRecipe.class.isAssignableFrom(type)) base = ShapedOreRecipe.class;
+            else if (ShapelessOreRecipe.class.isAssignableFrom(type)) base = ShapelessOreRecipe.class;
+            else if (ShapedRecipes.class.isAssignableFrom(type)) base = ShapedRecipes.class;
+            else if (ShapelessRecipes.class.isAssignableFrom(type)) base = ShapelessRecipes.class;
+            else return Boolean.FALSE;
+            // Subclasses that only customize construction or getRemainingItems (e.g. GTShapedOreRecipe)
+            // inherit the exact standard per-slot ingredient matching contract. Any subclass overriding
+            // matches(), getIngredients(), or checkMatch() retains the conservative fallback.
+            for (Class<?> current = type; current != null && current != base; current = current.getSuperclass()) {
+                for (var method : current.getDeclaredMethods()) {
+                    var params = method.getParameterTypes();
+                    if (params.length == 2 && params[0] == InventoryCrafting.class && params[1] == World.class
+                        && method.getReturnType() == boolean.class) return Boolean.FALSE;
+                    if (params.length == 0 && method.getReturnType() == NonNullList.class) return Boolean.FALSE;
+                    if (params.length == 4 && params[0] == InventoryCrafting.class && params[1] == int.class
+                        && params[2] == int.class && params[3] == boolean.class
+                        && method.getReturnType() == boolean.class) return Boolean.FALSE;
+                }
+            }
+            return Boolean.TRUE;
+        }
+    };
     public AECraftingPattern(AEItemKey definition, World ignoredLevel) {
         this.definition = definition;
         var encoded = getEncodedTag(definition);
@@ -89,12 +124,23 @@ public class AECraftingPattern implements IAssemblerPattern {
         // occupied slots separate; there are at most nine. Merging by item identity loses that recipe information.
         var slotInputs = new ObjectArrayList<Input>();
         Arrays.fill(this.sparseToCompressed, -1);
+        int minX = CRAFTING_GRID_DIMENSION, maxX = -1, minY = CRAFTING_GRID_DIMENSION, maxY = -1;
         for (int i = 0; i < 9; ++i) {
             var input = sparseInputs.get(i);
             if (input == null) continue;
+            int x = i % CRAFTING_GRID_DIMENSION;
+            int y = i / CRAFTING_GRID_DIMENSION;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
             sparseToCompressed[i] = slotInputs.size();
             slotInputs.add(new Input(i, input));
         }
+        this.sparseLeftOffset = maxX >= minX ? minX : 0;
+        this.sparseTopOffset = maxY >= minY ? minY : 0;
+        this.sparseWidth = maxX >= minX ? maxX - minX + 1 : 0;
+        this.sparseHeight = maxY >= minY ? maxY - minY + 1 : 0;
         this.inputs = slotInputs.toArray(new Input[0]);
     }
 
@@ -245,6 +291,20 @@ public class AECraftingPattern implements IAssemblerPattern {
         return canSubstituteFluids;
     }
 
+    /**
+     * Whether any input slot actually substituted a fluid bucket with an {@link AEFluidKey}.
+     * When false, the {@code canSubstituteFluids} flag has no runtime effect on this pattern.
+     */
+    public boolean hasFluidSubstitutedInput() {
+        if (!canSubstituteFluids) return false;
+        for (var input : inputs) {
+            if (input.possibleInputs.length > 0 && input.possibleInputs[0].what() instanceof AEFluidKey) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public List<GenericStack> getSparseInputs() {
         return sparseInputs;
     }
@@ -331,9 +391,6 @@ public class AECraftingPattern implements IAssemblerPattern {
 
     @Override
     public boolean isItemValid(int slot, @Nullable AEItemKey key, World level) {
-        if (CraftingCalculation.isCalculationThread()) {
-            return CraftingCalculation.runOnMainThread(() -> isItemValid(slot, key, level));
-        }
         if (!canSubstitute) {
             return sparseInputs.get(slot) == null && key == null
                 || sparseInputs.get(slot) != null && sparseInputs.get(slot).what().equals(key);
@@ -341,6 +398,17 @@ public class AECraftingPattern implements IAssemblerPattern {
 
         if (key == null) {
             return sparseInputs.get(slot) == null;
+        }
+
+        if (CraftingCalculation.isCalculationThread()) {
+            return CraftingCalculation.runOnMainThread(() -> isItemValid(slot, key, level));
+        }
+
+        if (!ae2.crafting.Perf176.skipStandardMatch && slot >= 0 && slot < sparseToCompressed.length) {
+            int inputIdx = sparseToCompressed[slot];
+            if (inputIdx >= 0 && !isInputCandidate(inputs[inputIdx], key)) {
+                return false;
+            }
         }
 
         var testFrame = makeCraftingInventory();
@@ -381,12 +449,39 @@ public class AECraftingPattern implements IAssemblerPattern {
         if (!canSubstitute || !(key instanceof AEItemKey item)) return false;
 
         // Fuzzy storage groups every metadata and NBT variant of an item together. Standard recipes
-        // require each stack to match at least one ingredient, even when mirrored or shapeless.
-        // Custom recipes (including subclasses) can implement coupled substitutions in matches().
+        // (and subclasses that do not override matches/checkMatch/getIngredients) require each stack
+        // to match the corresponding slot ingredient (or its horizontal mirror for tight shaped grids),
+        // or at least one recipe ingredient otherwise. Custom recipes retain the conservative fallback.
         var type = recipe.getClass();
-        if (type != ShapedRecipes.class && type != ShapelessRecipes.class
-            && type != ShapedOreRecipe.class && type != ShapelessOreRecipe.class) return true;
+        boolean standard = ae2.crafting.Perf176.skipStandardMatch
+            ? (type == ShapedRecipes.class || type == ShapelessRecipes.class
+                || type == ShapedOreRecipe.class || type == ShapelessOreRecipe.class)
+            : STANDARD_INGREDIENT_MATCHING.get(type);
+        if (!standard) return true;
         var ingredients = recipe.getIngredients();
+        if (!ae2.crafting.Perf176.skipStandardMatch && recipe instanceof IShapedRecipe shaped
+            && input instanceof Input own
+            && shaped.getRecipeWidth() == this.sparseWidth && shaped.getRecipeHeight() == this.sparseHeight) {
+            int width = shaped.getRecipeWidth();
+            int slotX = own.slot % CRAFTING_GRID_DIMENSION - this.sparseLeftOffset;
+            int slotY = own.slot / CRAFTING_GRID_DIMENSION - this.sparseTopOffset;
+            if (slotX >= 0 && slotX < width && slotY >= 0 && slotY < this.sparseHeight) {
+                int directIdx = slotY * width + slotX;
+                if (directIdx < ingredients.size()) {
+                    var direct = ingredients.get(directIdx);
+                    if (direct != Ingredient.EMPTY && item.matches(direct)) return true;
+                }
+                int mirroredX = width - 1 - slotX;
+                if (mirroredX != slotX) {
+                    int mirroredIdx = slotY * width + mirroredX;
+                    if (mirroredIdx < ingredients.size()) {
+                        var mirrored = ingredients.get(mirroredIdx);
+                        if (mirrored != Ingredient.EMPTY && item.matches(mirrored)) return true;
+                    }
+                }
+                return false;
+            }
+        }
         for (int i = 0, size = ingredients.size(); i < size; i++) {
             var ingredient = ingredients.get(i);
             if (ingredient != Ingredient.EMPTY && item.matches(ingredient)) return true;

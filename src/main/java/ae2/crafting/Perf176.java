@@ -19,7 +19,8 @@ public final class Perf176 {
     static Future<ICraftingPlan> future;
     static long start;
     static volatile boolean active;
-    static volatile boolean baseline, skipPrecheck;
+    public static volatile boolean baseline, skipPrecheck, skipStandardMatch, skipWorkerCache;
+    static volatile boolean cleanMode = Boolean.getBoolean("perf176.clean");
     static int tick;
     static KeyCounter stock, frozen, rich;
     static final Set<String> returns=new HashSet<>();
@@ -62,7 +63,9 @@ public final class Perf176 {
     }
     static String request;
     static synchronized void add(String s,long t){if(active){var a=counters.computeIfAbsent(s,k->new long[3]);a[2]=Math.max(a[2],t);a[0]++;a[1]+=t;}}
+    static synchronized void addCount(String s,long n){if(active && n>0){var a=counters.computeIfAbsent(s,k->new long[3]);a[0]+=n;}}
     static synchronized boolean hit(String s,IPatternDetails p){if(active)patterns.computeIfAbsent(p,k->new TreeMap<>()).merge(s,1,Integer::sum);return false;}
+    static synchronized void addHit(String s,IPatternDetails p,int delta){if(active && delta>0)patterns.computeIfAbsent(p,k->new TreeMap<>()).merge(s,delta,Integer::sum);}
     static String name(AEKey k){
         if(k instanceof AEItemKey i){var s=i.toStack();return i.getId()+"@"+s.getMetadata()+" "+s.getTranslationKey()+" "+s.getDisplayName()+" "+(s.hasTagCompound()?s.getTagCompound():"");}
         return k.toString();
@@ -74,6 +77,12 @@ public final class Perf176 {
     }
     static void log(String s){
         try{Files.writeString(Path.of("perf.tsv"),s+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);}catch(Exception e){throw new RuntimeException(e);}
+    }
+    static void configureArm(String arm){
+        baseline = "A".equals(arm);
+        skipPrecheck = "A".equals(arm) || "B".equals(arm);
+        skipStandardMatch = "A".equals(arm) || "B".equals(arm) || "C".equals(arm);
+        skipWorkerCache = "A".equals(arm) || "B".equals(arm) || "C".equals(arm);
     }
     public static void tick(IGrid[] all){
         if(!Boolean.getBoolean("perf176"))return;
@@ -91,8 +100,7 @@ public final class Perf176 {
             if(!queue.isEmpty()){
                 request=queue.remove();
                 var fields=request.split(" ");
-                baseline=fields.length>4 && fields[4].equals("A");
-                skipPrecheck=baseline || fields.length>4 && fields[4].equals("B");
+                configureArm(fields.length>4 ? fields[4] : "D");
                 int id=Integer.parseInt(fields[0]);
                 var grid=grids.get(id);var node=grid.getPivot();
                 log("BEGIN\t"+request+"\t"+name(keys.get(id)));
@@ -133,7 +141,20 @@ public final class Perf176 {
         }catch(Throwable e){active=false;future=null;log("ERROR "+e);e.printStackTrace();}
     }
     static void addDone() throws Exception{
-        var p=future.get();future=null;
+        ICraftingPlan p;
+        try {
+            p=future.get();
+        } catch (ExecutionException ex) {
+            future=null;
+            var cause=ex.getCause();
+            log("FAILED\t"+request+"\t"+(cause==null?ex:cause.getClass().getSimpleName()+": "+cause.getMessage()));
+            var out=new StringBuilder();
+            counters.forEach((k,v)->out.append("TIME\t"+k+"\t"+v[0]+"\t"+v[1]+"\t"+v[2]+"\n"));
+            patterns.forEach((k,v)->out.append("HIT\t"+v+"\t"+describe(k)+"\n"));
+            log(out+"END\t"+request);
+            return;
+        }
+        future=null;
         log("PLAN "+p.finalOutput()+" "+p.bytes()+" "+p.multiplePaths()+" "+p.intermediateFinalOutputAmount());
         dump("USED",p.usedItems());dump("MISSING",p.missingItems());dump("EMIT",p.emittedItems());
         p.patternTimes().forEach((k,n)->log("TASK "+n+" "+describe(k)+" -> "+k.getOutputs()));
@@ -157,4 +178,3 @@ public final class Perf176 {
         log(out+"END\t"+request);
     }
 }
-

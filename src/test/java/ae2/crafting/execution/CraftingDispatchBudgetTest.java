@@ -520,6 +520,40 @@ class CraftingDispatchBudgetTest {
         assertEquals(100, cpu.logic.getStored(potato) + pending.get(potato));
     }
 
+    @Test
+    void dispatchTimeBudgetYieldsCleanlyAndConservesInventoryAcrossTicks() {
+        var cpu = cpu(10, 1);
+        var energy = new Energy();
+        var provider = new Provider(false);
+        provider.onPush = () -> {
+            long end = System.nanoTime() + 2_000_000L;
+            while (System.nanoTime() < end) {
+                Thread.onSpinWait();
+            }
+        };
+        CraftingCpuLogic.setDispatchTimeBudgetNanosForTest(1_000_000L);
+        try {
+            int firstTick = cpu.run(10, energy, provider);
+            assertEquals(1, firstTick, "per-tick wall budget should yield after making forward progress");
+            assertEquals(1, provider.accepted);
+            assertEquals(9, cpu.logic.getStored(apple));
+            assertEquals(1, cpu.waiting());
+            int total = firstTick;
+            int ticks = 1;
+            while (total < 10 && ticks < 20) {
+                total += cpu.run(10, energy, provider);
+                ticks++;
+            }
+            assertEquals(10, total);
+            assertEquals(10, provider.accepted);
+            assertEquals(0, cpu.logic.getStored(apple));
+            assertEquals(10, cpu.waiting());
+            assertEquals(10, energy.spent);
+        } finally {
+            CraftingCpuLogic.setDispatchTimeBudgetNanosForTest(-1L);
+        }
+    }
+
     private record Cpu(CraftingCpuLogic logic, ExecutingCraftingJob job) {
         int run(int budget, Energy energy, Provider provider) {
             return logic.executeCraftingWithProviderLookup(budget, energy.service, null, p -> List.of(provider));

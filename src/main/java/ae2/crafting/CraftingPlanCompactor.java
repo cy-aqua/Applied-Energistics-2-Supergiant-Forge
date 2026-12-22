@@ -1037,6 +1037,40 @@ final class CraftingPlanCompactor {
             return result;
         }
         this.candidateKeys.clear();
+        if (!Perf176.skipWorkerCache && CraftingCalculation.isCalculationThread()) {
+            IntArrayList uncached = null;
+            for (int variant : slot.fixed) {
+                this.candidateKeys.set(variant);
+                if (slot.valid.get(variant) == 0) {
+                    if (uncached == null) uncached = new IntArrayList();
+                    uncached.add(variant);
+                }
+            }
+            for (Object group : slot.groupKeys) {
+                final IntArrayList members = this.groups.get(group);
+                int[] variants = members.elements();
+                for (int i = 0, iLimit = members.size(); i < iLimit; i++) {
+                    final int variant = variants[i];
+                    if (this.candidateKeys.get(variant)) continue;
+                    this.candidateKeys.set(variant);
+                    if (slot.valid.get(variant) == 0) {
+                        if (uncached == null) uncached = new IntArrayList();
+                        uncached.add(variant);
+                    }
+                }
+            }
+            if (uncached != null) {
+                final IntArrayList batch = uncached;
+                CraftingCalculation.runOnMainThread(() -> {
+                    int[] arr = batch.elements();
+                    for (int i = 0, n = batch.size(); i < n; i++) {
+                        valid(slot, arr[i]);
+                    }
+                    return null;
+                });
+            }
+            this.candidateKeys.clear();
+        }
         for (int variant : slot.fixed) {
             this.candidateKeys.set(variant);
             if (valid(slot, variant)) result.add(variant);

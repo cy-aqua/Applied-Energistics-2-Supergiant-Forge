@@ -207,8 +207,13 @@ public class GraphBuilder {
 
     private boolean isNativePattern(IPatternDetails pattern) {
         if (PseudoPatternDetails.isPseudo(pattern)) return true;
-        if (pattern instanceof IAssemblerPattern assembler
-            && (assembler.canSubstitute() || assembler.canSubstituteFluids())) return false;
+        if (pattern instanceof IAssemblerPattern assembler) {
+            boolean hasFluidSub = assembler.canSubstituteFluids()
+                && (ae2.crafting.Perf176.skipWorkerCache
+                    || pattern.getClass() != ae2.crafting.pattern.AECraftingPattern.class
+                    || ((ae2.crafting.pattern.AECraftingPattern) pattern).hasFluidSubstitutedInput());
+            if (assembler.canSubstitute() || hasFluidSub) return false;
+        }
         if (!calc.hasFixedAssemblerResult(pattern)) return false;
         for (var input : pattern.getInputs()) {
             var possible = input.possibleInputs();
@@ -474,15 +479,30 @@ public class GraphBuilder {
                 // on the pattern type instead of inferring it from the input list. Pseudo patterns wrap the real one.
                 boolean inputSubstitutable = PseudoPatternDetails.unwrap(pattern) instanceof IAssemblerPattern assembler
                     && assembler.canSubstitute();
+                // Possible inputs of one slot are mutually exclusive alternatives (and crafting patterns repeat
+                // the encoded stack inside recipe matching stacks). Keep the slot max per key, then sum slots.
+                var slotInputs = possibleInputs.length > 1 ? new AEKey2LongMap.LinkdOpenHashMap() : null;
                 int possibleInputIndex = 0;
                 while (possibleInputIndex < possibleInputs.length) {
                     var possible = possibleInputs[possibleInputIndex++];
                     if (possible.amount() > 0 && (!possible.what().equals(what) || !localUnit)) {
                         long amount = KeyAmounts.multiply(possible.what(), possible.amount(), inputEntry.getMultiplier());
-                        KeyAmounts.add(possible.what(), patternInputs.addTo(possible.what(), amount), amount);
+                        if (slotInputs == null) {
+                            KeyAmounts.add(possible.what(), patternInputs.addTo(possible.what(), amount), amount);
+                        } else {
+                            slotInputs.put(possible.what(), Math.max(slotInputs.getLong(possible.what()), amount));
+                        }
                         if (inputSubstitutable) {
                             graph.addFuzzyKey(possible.what());
                         }
+                    }
+                }
+                if (slotInputs != null) {
+                    for (var slotIterator = Object2LongMaps.fastIterator(slotInputs); slotIterator.hasNext(); ) {
+                        var slotInput = slotIterator.next();
+                        KeyAmounts.add(slotInput.getKey(),
+                            patternInputs.addTo(slotInput.getKey(), slotInput.getLongValue()),
+                            slotInput.getLongValue());
                     }
                 }
             }

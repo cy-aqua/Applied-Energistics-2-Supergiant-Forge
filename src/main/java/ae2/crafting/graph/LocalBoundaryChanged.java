@@ -10,12 +10,17 @@ import it.unimi.dsi.fastutil.objects.Object2ObjectMaps;
  */
 public final class LocalBoundaryChanged extends RuntimeException {
     private final Object2ObjectMap<CraftingGraphNode, KeyCounter> changes;
+    private final boolean structuralOnly;
 
     public LocalBoundaryChanged(CraftingGraphNode node, KeyCounter demands) {
-        this(Object2ObjectMaps.singleton(node, demands));
+        this(Object2ObjectMaps.singleton(node, demands), false);
     }
 
     public LocalBoundaryChanged(Object2ObjectMap<CraftingGraphNode, KeyCounter> changes) {
+        this(changes, false);
+    }
+
+    public LocalBoundaryChanged(Object2ObjectMap<CraftingGraphNode, KeyCounter> changes, boolean structuralOnly) {
         super("Local crafting boundaries changed", null, false, false);
         var copy = new Object2ObjectLinkedOpenHashMap<CraftingGraphNode, KeyCounter>();
         for (var iterator = Object2ObjectMaps.fastIterator(changes); iterator.hasNext(); ) {
@@ -25,9 +30,14 @@ public final class LocalBoundaryChanged extends RuntimeException {
             copy.put(entry.getKey(), counter);
         }
         this.changes = Object2ObjectMaps.unmodifiable(copy);
+        this.structuralOnly = structuralOnly;
     }
 
     public Object2ObjectMap<CraftingGraphNode, KeyCounter> changes() {
         return changes;
+    }
+
+    public boolean isStructuralOnly() {
+        return structuralOnly;
     }
 }

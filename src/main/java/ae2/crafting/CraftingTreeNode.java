@@ -107,6 +107,22 @@ public class CraftingTreeNode {
             // No pattern for the exact encoded input. Try to find a pattern for a substitute ingredient. ;)
             long acceptableAmount = parentInput.possibleInputs()[0].amount();
 
+            if (!Perf176.skipWorkerCache && CraftingCalculation.isCalculationThread()
+                && this.parent != null && this.parent.details instanceof ae2.api.crafting.IAssemblerPattern assembler
+                && assembler.canSubstitute()) {
+                var fuzzy = CraftingCalculation.runOnMainThread(() -> {
+                    for (var possibleInput : parentInput.possibleInputs()) {
+                        if (possibleInput.amount() != acceptableAmount) continue;
+                        var candidate = cc.getFuzzyCraftable(possibleInput.what(),
+                            fuzzyCandidate -> this.parentInput.isValid(fuzzyCandidate, level));
+                        if (candidate != null) return candidate;
+                    }
+                    return null;
+                });
+                if (fuzzy != null) return fuzzy;
+                return wat;
+            }
+
             for (var possibleInput : parentInput.possibleInputs()) {
                 if (possibleInput.amount() != acceptableAmount) {
                     // Skip if the amounts don't match (don't want to replace 1000 water by 1000 buckets for example).

@@ -169,6 +169,9 @@ public class CraftingCalculation {
     private @Nullable AEKey stalledMaterial;
     private KeyCounter missing = KeyCounter.checked();
     private long limitDeadline = Long.MAX_VALUE;
+    private boolean hasWallLimit;
+    private long wallDeadline;
+    private long testTimeLimitNanos = -1L;
     private int limitChecks;
     private boolean limitExceeded;
     private boolean tryingAlternatives;
@@ -280,7 +283,7 @@ public class CraftingCalculation {
 
     private static CraftingPerformanceListener createPerformanceListener() {
         if (Perf176.active) return new CraftingPerformanceListener(){
-            public boolean isEnabled(){return true;}
+            public boolean isEnabled(){return !Perf176.cleanMode;}
             public void stage(String name,long nanos){Perf176.add(name,nanos);}
             public void finish(long nanos,CraftingCalculation c){Perf176.add("total",nanos);}
         };
@@ -388,12 +391,34 @@ public class CraftingCalculation {
     public static <T> T runOnMainThread(Supplier<T> action) {
         var calculation = ACTIVE_CALCULATION.get();
         if (calculation == null) return action.get();
-        long started=System.nanoTime();
-        try { return calculation.handOff(() -> {
-            long entered=System.nanoTime();
-            Perf176.add("queue",entered-started);
-            try {return action.get();} finally {Perf176.add("main",System.nanoTime()-entered);}
-        }); } finally { Perf176.add("runOnMainThread",System.nanoTime()-started); }
+        if (!Perf176.active) return calculation.handOff(action);
+        long started = System.nanoTime();
+        long[] stamps = new long[3]; // [0]=afterPause, [1]=enteredMain, [2]=exitedMain
+        try {
+            return calculation.handOff(() -> {
+                stamps[1] = System.nanoTime();
+                try {
+                    return action.get();
+                } finally {
+                    stamps[2] = System.nanoTime();
+                }
+            }, stamps);
+        } finally {
+            long finished = System.nanoTime();
+            Perf176.add("runOnMainThread", finished - started);
+            if (stamps[0] != 0L) {
+                Perf176.add("handoffPause", Math.max(0L, stamps[0] - started));
+            }
+            if (stamps[1] != 0L) {
+                Perf176.add("queue", Math.max(0L, stamps[1] - started));
+                if (stamps[0] != 0L) {
+                    Perf176.add("handoffQueue", Math.max(0L, stamps[1] - stamps[0]));
+                }
+                long cbEnd = stamps[2] != 0L ? stamps[2] : finished;
+                Perf176.add("main", Math.max(0L, cbEnd - stamps[1]));
+                Perf176.add("handoffReturn", Math.max(0L, finished - cbEnd));
+            }
+        }
     }
 
     private static Set<AEKey> keysOf(KeyCounter counter) {
@@ -606,7 +631,7 @@ public class CraftingCalculation {
     // Tree branches, local previews and CPU replays share deterministic recipe work, but never inventory state.
     // Identity keys keep distinct pattern adapters separate, and each calculation owns its own cache.
     CraftingAssemblerSimulation assemblerSimulation(IAssemblerPattern pattern) {
-        return this.assemblerSimulations.computeIfAbsent(pattern, p -> new CraftingAssemblerSimulation(p, this.level));
+        return this.assemblerSimulations.computeIfAbsent(pattern, p -> new CraftingAssemblerSimulation(p, this.level, this));
     }
 
     public boolean canEmitFor(AEKey what) {
@@ -1306,25 +1331,54 @@ public class CraftingCalculation {
         return this.attemptMetrics;
     }
 
+    void setTimeLimitNanosForTest(long limitNanos) {
+        this.testTimeLimitNanos = limitNanos;
+    }
+
+    boolean isTimeLimitExceeded() {
+        if (this.limitExceeded) return true;
+        if (this.hasWallLimit && System.nanoTime() - this.wallDeadline >= 0L) {
+            this.limitExceeded = true;
+            return true;
+        }
+        if (this.limitDeadline != Long.MAX_VALUE && Thread.currentThread() == this.workerThread
+            && workerTime() > this.limitDeadline) {
+            this.limitExceeded = true;
+            return true;
+        }
+        return false;
+    }
+
+    long remainingWallNanos() {
+        if (!this.hasWallLimit) return Long.MAX_VALUE;
+        return Math.max(0L, this.wallDeadline - System.nanoTime());
+    }
+
+    static @Nullable CraftingCalculation activeCalculation() {
+        return ACTIVE_CALCULATION.get();
+    }
+
     public void handlePausing() throws InterruptedException {
-        if (this.localUnitMode && this.limitDeadline == Long.MAX_VALUE && ++this.localOperations > this.localOperationLimit) {
+        if (this.localUnitMode && this.limitDeadline == Long.MAX_VALUE && !this.hasWallLimit
+            && ++this.localOperations > this.localOperationLimit) {
             this.stalledMaterial = getCurrentRequestKey();
             throw CraftingCalculationFailure.withDetails(PlayerMessages.CraftingLocalPlanningLimit,
                 this.output.getDisplayName().createCopy(), Long.toString(this.requestedAmount),
                 Long.toString(this.localOperationLimit));
         }
-        if (this.limitDeadline != Long.MAX_VALUE && (++this.limitChecks & 1023) == 0
-            && Thread.currentThread() == this.workerThread && workerTime() > this.limitDeadline) {
-            this.limitExceeded = true;
+        if ((this.limitDeadline != Long.MAX_VALUE || this.hasWallLimit) && (++this.limitChecks & 1023) == 0
+            && isTimeLimitExceeded()) {
             throw new CraftingCalculationFailure(PlayerMessages.CraftingTooLong);
         }
         if (this.incTime > AEConfig.CRAFTING.craftingCalculationPausingInterval) {
             this.incTime = 0;
 
             synchronized (this.monitor) {
-                if (this.watch.elapsed(TimeUnit.MICROSECONDS) > this.time) {
+                if (this.running && this.watch.elapsed(TimeUnit.MICROSECONDS) > this.time) {
                     this.running = false;
-                    this.watch.stop();
+                    if (this.watch.isRunning()) {
+                        this.watch.stop();
+                    }
                     this.monitor.notify();
                 }
 
@@ -1335,7 +1389,17 @@ public class CraftingCalculation {
                     this.workerPauses++;
                     try {
                         while (!this.running && !this.cancelled) {
-                            this.monitor.wait();
+                            if (this.hasWallLimit) {
+                                long remNanos = this.wallDeadline - System.nanoTime();
+                                if (remNanos <= 0L) {
+                                    this.limitExceeded = true;
+                                    throw new CraftingCalculationFailure(PlayerMessages.CraftingTooLong);
+                                }
+                                long waitMs = Math.max(1L, Math.min(TimeUnit.NANOSECONDS.toMillis(remNanos), 50L));
+                                this.monitor.wait(waitMs);
+                            } else {
+                                this.monitor.wait();
+                            }
                         }
                     } finally {
                         this.workerPausedNanos += System.nanoTime() - pauseStart;
@@ -1347,6 +1411,10 @@ public class CraftingCalculation {
 
                     AELog.craftingDebug("crafting job now active");
                 }
+            }
+
+            if (isTimeLimitExceeded()) {
+                throw new CraftingCalculationFailure(PlayerMessages.CraftingTooLong);
             }
 
             if (this.cancelled || Thread.interrupted()) {
@@ -1461,11 +1529,14 @@ public class CraftingCalculation {
     public ICraftingPlan run() throws InterruptedException {
         this.workerThread = Thread.currentThread();
         ACTIVE_CALCULATION.set(this);
-        long limit = AEConfig.instance().getCraftingCalculationLimitNanos();
+        long limit = this.testTimeLimitNanos >= 0L ? this.testTimeLimitNanos
+            : AEConfig.instance().getCraftingCalculationLimitNanos();
+        long calculationStart = System.nanoTime();
         if (limit > 0) {
             this.limitDeadline = LongMath.saturatedAdd(workerTime(), limit);
+            this.hasWallLimit = true;
+            this.wallDeadline = calculationStart + limit;
         }
-        long calculationStart = System.nanoTime();
         try {
             startPerformanceListener();
             if (!TickHandler.instance().registerCraftingSimulation(this.level, this, this.craftingSessionEpoch)) {
@@ -1477,13 +1548,22 @@ public class CraftingCalculation {
             long planningNanos;
             long performanceLoggingNanos;
             try {
-                if (isPerformanceTrackingEnabled()) {
-                    plan = timed("compute-plan", this::computePlan);
+                if (isPerformanceTrackingEnabled() || Perf176.active) {
+                    long computeStart = System.nanoTime();
+                    plan = isPerformanceTrackingEnabled() ? timed("compute-plan", this::computePlan) : computePlan();
+                    if (Perf176.active && !isPerformanceTrackingEnabled()) {
+                        Perf176.add("compute-plan", System.nanoTime() - computeStart);
+                    }
                 } else {
                     plan = computePlan();
                 }
                 if (plan instanceof CraftingPlan craftingPlan) {
-                    var repaired = timed("repair-plan", () -> repairPlan(craftingPlan));
+                    long repairStart = System.nanoTime();
+                    var repaired = isPerformanceTrackingEnabled()
+                        ? timed("repair-plan", () -> repairPlan(craftingPlan)) : repairPlan(craftingPlan);
+                    if (Perf176.active && !isPerformanceTrackingEnabled()) {
+                        Perf176.add("repair-plan", System.nanoTime() - repairStart);
+                    }
                     plan = this.simRequester instanceof BatchCraftingRequest batch ? batch.finish(repaired) : repaired;
                 } else {
                     validateAmounts(plan);
@@ -1493,6 +1573,10 @@ public class CraftingCalculation {
                 planningNanos = System.nanoTime() - calculationStart;
                 recordPerformanceStage("worker-paused", this.workerPausedNanos);
                 recordPerformanceCount("workerPauses", this.workerPauses);
+                if (Perf176.active && !isPerformanceTrackingEnabled()) {
+                    Perf176.add("worker-paused", this.workerPausedNanos);
+                    Perf176.add("total", planningNanos);
+                }
                 long loggingStart = System.nanoTime();
                 finishPerformanceListener(planningNanos);
                 performanceLoggingNanos = System.nanoTime() - loggingStart;
@@ -2074,6 +2158,10 @@ public class CraftingCalculation {
     }
 
     private <T> T handOff(Supplier<T> action) {
+        return handOff(action, null);
+    }
+
+    private <T> T handOff(Supplier<T> action, long @Nullable [] stamps) {
         try {
             this.incTime = Integer.MAX_VALUE;
             handlePausing();
@@ -2081,6 +2169,7 @@ public class CraftingCalculation {
             Thread.currentThread().interrupt();
             throw new CancellationException("Crafting calculation cancelled");
         }
+        if (stamps != null) stamps[0] = System.nanoTime();
         var task = new MainThreadTask<>(action);
         boolean interrupted = false;
         synchronized (this.monitor) {
@@ -2092,6 +2181,24 @@ public class CraftingCalculation {
                     if (this.cancelled && !task.started) {
                         this.mainThreadTask = null;
                         throw new CancellationException("Crafting calculation cancelled");
+                    }
+                    if (!task.started && this.hasWallLimit) {
+                        long remNanos = this.wallDeadline - System.nanoTime();
+                        if (remNanos <= 0L) {
+                            this.mainThreadTask = null;
+                            this.limitExceeded = true;
+                            throw new CraftingCalculationFailure(PlayerMessages.CraftingTooLong);
+                        }
+                        long waitMs = Math.max(1L, Math.min(TimeUnit.NANOSECONDS.toMillis(remNanos), 50L));
+                        try {
+                            this.monitor.wait(waitMs);
+                        } catch (InterruptedException e) {
+                            interrupted = true;
+                            this.cancelled = true;
+                            this.running = false;
+                            this.monitor.notifyAll();
+                        }
+                        continue;
                     }
                     try {
                         this.monitor.wait();
@@ -2400,19 +2507,22 @@ public class CraftingCalculation {
                 boundaryOverrides.forEach(CraftingGraphNode::setPlannedBoundaryDemands);
                 CraftingPlan plan;
                 try {
-                    plan = planGraphOnce(graph, productionAmount, graphCalculationStart);
+                    plan = planGraphOnce(graph, productionAmount, graphCalculationStart, boundaryOverrides);
                 } catch (LocalBoundaryChanged changed) {
                     boolean progressed = false;
                     for (var it = Object2ObjectMaps.fastIterator(changed.changes()); it.hasNext(); ) {
                         var change = it.next();
                         var consumer = change.getKey();
-                        var demands = boundaryOverrides.computeIfAbsent(consumer, node -> KeyCounter.checked());
+                        var demands = changed.isStructuralOnly() ? null
+                            : boundaryOverrides.computeIfAbsent(consumer, node -> KeyCounter.checked());
                         for (var entry : change.getValue()) {
                             var key = entry.getKey();
                             long amount = entry.getLongValue();
-                            long previous = demands.get(key);
-                            progressed |= amount > previous;
-                            demands.set(key, Math.max(previous, amount));
+                            if (demands != null) {
+                                long previous = demands.get(key);
+                                progressed |= amount > previous;
+                                demands.set(key, Math.max(previous, amount));
+                            }
                             if (CollectionLoops.noneMatch(consumer.getInputs(), edge -> edge.inputKey().equals(key))) {
                                 new GraphBuilder(this).addBoundary(graph, consumer, key, amount);
                                 progressed = true;
@@ -2499,7 +2609,9 @@ public class CraftingCalculation {
     }
 
     private CraftingPlan planGraphOnce(CraftingGraph graph, long productionAmount,
-                                       long graphCalculationStart) throws InterruptedException {
+                                       long graphCalculationStart,
+                                       Reference2ObjectOpenHashMap<CraftingGraphNode, KeyCounter> boundaryOverrides)
+        throws InterruptedException {
         recordPerformanceCount("graphNodes", graph.getNodeCount());
         recordPerformanceCount("graphEdges", graph.getEdgeCount());
         var topology = graph.getTopology();
@@ -2569,9 +2681,11 @@ public class CraftingCalculation {
                     var discovery = previewLocalUnit(node.getWhat(), node.getPatternCandidates(),
                         node.getProductionDemand(), Set.of(node.getWhat()), this.networkInv);
                     var boundaries = discovery.boundaryDemands();
-                    var previous = node.getPlannedBoundaryDemands();
-                    if (previous != null)
-                        previous.forEach((key, amount) -> boundaries.set(key, Math.max(boundaries.get(key), amount)));
+                    // Only execution-time boundary floors from an earlier pass persist across rounds.
+                    // A stale higher-demand preview from an earlier round must not inflate a reduced demand.
+                    var override = boundaryOverrides.get(node);
+                    if (override != null)
+                        override.forEach((key, amount) -> boundaries.set(key, Math.max(boundaries.get(key), amount)));
                     node.setPlannedBoundaryDemands(boundaries);
                     for (var entry : boundaries)
                         if (CollectionLoops.noneMatch(node.getInputs(), edge -> edge.inputKey().equals(entry.getKey())))
@@ -2583,7 +2697,7 @@ public class CraftingCalculation {
                     throw reported(failure);
                 }
             }
-            if (!changedBoundaries.isEmpty()) throw new LocalBoundaryChanged(changedBoundaries);
+            if (!changedBoundaries.isEmpty()) throw new LocalBoundaryChanged(changedBoundaries, true);
             if (!discovered) break;
             if (round == MAX_GRAPH_REPLANS - 1)
                 throw CraftingCalculationFailure.withDetails(PlayerMessages.CraftingLocalPlanningLimit,
@@ -3349,54 +3463,81 @@ public class CraftingCalculation {
      * @return true if this needs more simulation
      */
     public boolean simulateFor(int micros) {
-        if (!Perf176.active) return simulateSlice(micros);
-        long start = System.nanoTime();
-        try { return simulateSlice(micros); }
-        finally { Perf176.add("mainSlice", System.nanoTime() - start); }
+        return simulateSlice(micros);
     }
 
     private boolean simulateSlice(int micros) {
-        synchronized (this.monitor) {
-            if (this.done || this.cancelled) {
-                return false;
-            }
-
-            this.watch.reset();
-            this.watch.start();
-            this.time = micros;
-            this.running = true;
-            invalidateMachineLocationCaches();
-
-            AELog.craftingDebug("main thread is now going to sleep");
-
-            this.monitor.notifyAll();
-        }
-        while (true) {
-            MainThreadTask<?> task;
+        long sliceStart = System.nanoTime();
+        long sliceHardDeadline = sliceStart + Math.max((long) micros * 4_000L, 20_000_000L);
+        long sliceWaitNanos = 0L;
+        long sliceCallbackNanos = 0L;
+        boolean recordPerf = Perf176.active;
+        try {
             synchronized (this.monitor) {
-                if (!this.running || this.cancelled) {
-                    AELog.craftingDebug("main thread is now active");
-                    return !this.done && !this.cancelled;
+                if (this.done || this.cancelled) {
+                    return false;
                 }
-                task = this.mainThreadTask;
-                if (task == null) {
-                    try {
-                        this.monitor.wait();
-                    } catch (InterruptedException e) {
-                        cancel();
-                        Thread.currentThread().interrupt();
-                        return false;
-                    }
-                    continue;
-                }
-                this.mainThreadTask = null;
-                task.started = true;
-            }
-            // Never hold the monitor across external code. The worker awaits completion even if it is canceled.
-            task.execute();
-            synchronized (this.monitor) {
-                task.completed = true;
+
+                this.watch.reset();
+                this.watch.start();
+                this.time = micros;
+                this.running = true;
+                invalidateMachineLocationCaches();
+
+                AELog.craftingDebug("main thread is now going to sleep");
+
                 this.monitor.notifyAll();
+            }
+            while (true) {
+                MainThreadTask<?> task;
+                synchronized (this.monitor) {
+                    if (!this.running || this.cancelled) {
+                        AELog.craftingDebug("main thread is now active");
+                        return !this.done && !this.cancelled;
+                    }
+                    task = this.mainThreadTask;
+                    if (task == null) {
+                        long remaining = sliceHardDeadline - System.nanoTime();
+                        if (remaining <= 0L) {
+                            // Bound main-thread wait if the worker is still between handlePausing checks.
+                            this.running = false;
+                            if (this.watch.isRunning()) {
+                                this.watch.stop();
+                            }
+                            return !this.done && !this.cancelled;
+                        }
+                        long waitMs = Math.max(1L, Math.min(TimeUnit.NANOSECONDS.toMillis(remaining), 20L));
+                        long waitStart = recordPerf ? System.nanoTime() : 0L;
+                        try {
+                            this.monitor.wait(waitMs);
+                        } catch (InterruptedException e) {
+                            cancel();
+                            Thread.currentThread().interrupt();
+                            return false;
+                        } finally {
+                            if (recordPerf) sliceWaitNanos += System.nanoTime() - waitStart;
+                        }
+                        continue;
+                    }
+                    this.mainThreadTask = null;
+                    task.started = true;
+                }
+                // Never hold the monitor across external code. The worker awaits completion even if it is canceled.
+                long cbStart = recordPerf ? System.nanoTime() : 0L;
+                task.execute();
+                if (recordPerf) sliceCallbackNanos += System.nanoTime() - cbStart;
+                synchronized (this.monitor) {
+                    task.completed = true;
+                    this.monitor.notifyAll();
+                }
+            }
+        } finally {
+            if (recordPerf) {
+                long total = System.nanoTime() - sliceStart;
+                Perf176.add("mainSlice", total);
+                Perf176.add("mainSliceWait", sliceWaitNanos);
+                Perf176.add("mainSliceCallback", sliceCallbackNanos);
+                Perf176.add("mainSliceCoord", Math.max(0L, total - sliceWaitNanos - sliceCallbackNanos));
             }
         }
     }

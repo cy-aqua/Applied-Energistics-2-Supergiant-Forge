@@ -559,6 +559,8 @@ public class CraftingCpuLogic {
 
         var remainingOperations = cluster.getCoProcessors() + 1 - (this.usedOps[0] + this.usedOps[1] + this.usedOps[2]);
         int completedThisTick = 0;
+        long tickDispatchBudgetNanos = resolveDispatchTimeBudgetNanos();
+        long tickDispatchStartNanos = tickDispatchBudgetNanos > 0 ? System.nanoTime() : 0L;
         try {
             if (remainingOperations > 0) {
                 do {
@@ -574,6 +576,10 @@ public class CraftingCpuLogic {
                         break;
                     }
                     remainingOperations -= pushedPatterns;
+                    if (tickDispatchBudgetNanos > 0
+                        && System.nanoTime() - tickDispatchStartNanos >= tickDispatchBudgetNanos) {
+                        break;
+                    }
                 } while (remainingOperations > 0);
             }
         } finally {
@@ -581,6 +587,19 @@ public class CraftingCpuLogic {
             this.usedOps[1] = this.usedOps[0];
             this.usedOps[0] = completedThisTick;
         }
+    }
+
+    private static volatile long dispatchTimeBudgetOverrideNanos = -1L;
+
+    static void setDispatchTimeBudgetNanosForTest(long budgetNanos) {
+        dispatchTimeBudgetOverrideNanos = budgetNanos;
+    }
+
+    private static long resolveDispatchTimeBudgetNanos() {
+        long override = dispatchTimeBudgetOverrideNanos;
+        if (override >= 0L) return override;
+        // Default per-tick dispatch ceiling: 2x calculation slice (10ms at default 5ms), well under a 50ms tick.
+        return Math.max(10L, ae2.core.AEConfig.instance().getCraftingCalculationTimePerTick() * 2L) * 1_000_000L;
     }
 
     protected int executeCraftingWithProviderLookup(int maxPatterns, IEnergyService energyService, World level,
@@ -616,9 +635,15 @@ public class CraftingCpuLogic {
         }
         int taskVisitBudget = (int) Math.clamp((long) maxPatterns * 4, 1L, taskCount);
         int providerAttemptBudget = (int) Math.clamp((long) maxPatterns * 8, 1L, Integer.MAX_VALUE);
+        long dispatchTimeBudgetNanos = resolveDispatchTimeBudgetNanos();
+        long dispatchStartNanos = dispatchTimeBudgetNanos > 0 ? System.nanoTime() : 0L;
         int providerAttempts = 0;
         taskLoop:
         for (int visited = 0; visited < taskVisitBudget && pushedPatterns < maxPatterns; visited++) {
+            if ((providerAttempts > 0 || (visited > 0 && (visited & 63) == 0)) && dispatchTimeBudgetNanos > 0
+                && System.nanoTime() - dispatchStartNanos >= dispatchTimeBudgetNanos) {
+                break taskLoop;
+            }
             if (job.schedulingCursor == 0) {
                 job.schedulingIterator = Object2ObjectMaps.fastIterator(job.tasks);
             }
@@ -638,6 +663,10 @@ public class CraftingCpuLogic {
             // Try to push to each provider.
             for (var provider : providersForPattern.apply(details)) {
                 if (providerAttempts >= providerAttemptBudget) {
+                    break taskLoop;
+                }
+                if (providerAttempts > 0 && dispatchTimeBudgetNanos > 0
+                    && System.nanoTime() - dispatchStartNanos >= dispatchTimeBudgetNanos) {
                     break taskLoop;
                 }
                 providerAttempts++;
