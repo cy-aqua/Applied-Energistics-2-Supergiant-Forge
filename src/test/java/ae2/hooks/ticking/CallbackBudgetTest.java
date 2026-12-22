@@ -3,6 +3,8 @@ package ae2.hooks.ticking;
 import ae2.util.ILevelRunnable;
 import ae2.util.IterationTestData;
 import com.google.common.base.Ticker;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.event.world.WorldEvent;
@@ -197,6 +199,57 @@ class CallbackBudgetTest {
         assertTrue(((Map<?, ?>) field.get(handler)).isEmpty());
         System.out.println("G-OWNER callback/commit thread=" + owner.getName()
             + " session=handler-instance sourceGeneration=0 targetGeneration=1 oldQueuePublished=false");
+    }
+
+    private static DedicatedServer attachServer(World level) throws Exception {
+        var field = Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        // An unstarted server has no owning thread and is not running.
+        var server = (DedicatedServer) ((Unsafe) field.get(null)).allocateInstance(DedicatedServer.class);
+        var serverField = WorldServer.class.getDeclaredField("server");
+        serverField.setAccessible(true);
+        serverField.set(level, server);
+        return server;
+    }
+
+    @Test
+    void runningServerDefersOffThreadUnloadUntilOwnerExecutesIt() throws Exception {
+        var handler = new TickHandler(new Clock());
+        var level = world();
+        var server = attachServer(level);
+        var running = MinecraftServer.class.getDeclaredField("serverRunning");
+        running.setAccessible(true);
+        running.setBoolean(server, true);
+        var tasks = MinecraftServer.class.getDeclaredField("futureTaskQueue");
+        tasks.setAccessible(true);
+        tasks.set(server, new ArrayDeque<>());
+
+        handler.onUnloadWorld(new WorldEvent.Unload(level));
+        assertEquals(1, server.futureTaskQueue.size());
+        assertTrue(handler.tryAddCallable(level, () -> fail("Unload must discard queued work")));
+        var owner = MinecraftServer.class.getDeclaredField("serverThread");
+        owner.setAccessible(true);
+        owner.set(server, Thread.currentThread());
+        var task = server.futureTaskQueue.remove();
+        task.run();
+        task.get();
+        assertFalse(handler.tryAddCallable(level, () -> fail("World is closed")));
+    }
+
+    @Test
+    void shutdownHookLeavesWorldTeardownToSessionShutdown() throws Exception {
+        var handler = new TickHandler(new Clock());
+        var level = world();
+        var server = attachServer(level);
+        assertSame(server, level.getMinecraftServer());
+        assertFalse(server.isCallingFromMinecraftThread());
+        assertFalse(server.isServerRunning());
+
+        handler.addCallable(level, () -> fail("Shutdown must discard queued work"));
+        handler.onUnloadWorld(new WorldEvent.Unload(level));
+        assertTrue(handler.tryAddCallable(level, () -> fail("Old session callback")));
+        handler.shutdown();
+        handler.onWorldStartTick(new TickEvent.WorldTickEvent(Side.SERVER, TickEvent.Phase.START, level));
     }
 
     @Test

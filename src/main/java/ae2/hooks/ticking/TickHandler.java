@@ -187,6 +187,24 @@ public final class TickHandler {
             return;
         }
 
+        var server = level.getMinecraftServer();
+        if (server != null && !server.isCallingFromMinecraftThread()) {
+            // The dedicated server shutdown hook can post Unload off-thread. Never tear down
+            // live grids there. If ticks have stopped, shutdown() clears the session wholesale.
+            if (server.isServerRunning() && !server.isServerStopped()) {
+                server.addScheduledTask(() -> {
+                    // Minecraft runs submitted tasks inline if the server stopped in the meantime.
+                    if (server.isCallingFromMinecraftThread()) {
+                        unloadWorld(level);
+                    }
+                });
+            }
+            return;
+        }
+        unloadWorld(level);
+    }
+
+    private void unloadWorld(World level) {
         PendingGridFills.clearWorld(level);
 
         if (this.processingQueue && this.processingLevel == level) {

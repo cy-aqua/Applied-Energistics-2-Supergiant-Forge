@@ -3,10 +3,13 @@ package ae2.core;
 import ae2.api.storage.cells.IBasicCellItem;
 import ae2.client.gui.Icon;
 import ae2.core.gui.PatternContainerGuiReturnContext;
+import ae2.core.network.clientbound.MockExplosionPacket;
 import ae2.core.network.serverbound.SwitchGuisPacket;
 import ae2.items.misc.GenericResourcePackageItem;
 import ae2.me.cluster.implementations.CraftingCPUCluster;
 import ae2.tile.crafting.TileMolecularAssembler;
+import io.netty.buffer.Unpooled;
+import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.inventory.Container;
@@ -25,6 +28,22 @@ import java.nio.charset.StandardCharsets;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DedicatedServerSafetyTest {
+    @Test
+    void tinyTntPacketStripsClientHandlerAndWritesServerCoordinates() throws NoSuchMethodException {
+        var handler = MockExplosionPacket.class.getDeclaredMethod("handleClient", Minecraft.class);
+        assertEquals(Side.CLIENT, handler.getAnnotation(SideOnly.class).value());
+        var buffer = Unpooled.buffer();
+        try {
+            new MockExplosionPacket(-1.25, 64.5, 3.75).toBytes(buffer);
+            assertEquals(-1.25, buffer.readDouble());
+            assertEquals(64.5, buffer.readDouble());
+            assertEquals(3.75, buffer.readDouble());
+            assertFalse(buffer.isReadable());
+        } finally {
+            buffer.release();
+        }
+    }
+
     @Test
     void restoresListenerOnceAndResendsInventory() {
         Bootstrap.register();
