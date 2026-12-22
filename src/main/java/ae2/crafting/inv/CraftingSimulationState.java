@@ -267,7 +267,7 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
     @Override
     public void addCrafting(IPatternDetails details, long crafts) {
         if (crafts == 0) return;
-        var output = details.getPrimaryOutput().what();
+        var output = CraftingCalculation.readPatternDescriptor(details, details::getPrimaryOutput).what();
         long previous = this.crafts.addTo(details, crafts);
         try {
             KeyAmounts.add(output, previous, crafts);
@@ -367,9 +367,9 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
         for (var it = Object2LongMaps.fastIterator(crafts); it.hasNext(); ) {
             var entry = it.next();
             var pattern = entry.getKey();
-            CollectionLoops.forEach(pattern.getOutputs(), collect);
+            CollectionLoops.forEach(CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs), collect);
             if (produced.isEmpty()) continue;
-            for (var input : pattern.getInputs()) {
+            for (var input : CraftingCalculation.patternInputs(pattern)) {
                 var options = input.possibleInputs();
                 if (options.length == 0) continue;
                 var first = options[0];

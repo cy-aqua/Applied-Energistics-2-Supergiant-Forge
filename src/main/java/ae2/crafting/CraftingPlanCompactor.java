@@ -99,7 +99,7 @@ final class CraftingPlanCompactor {
         }
         var primaryOutputs = new ObjectOpenHashSet<AEKey>();
         for (var pattern : plan.patternTimes().keySet()) {
-            for (var output : pattern.getOutputs()) primaryOutputs.add(output.what());
+            for (var output : CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs)) primaryOutputs.add(output.what());
         }
         var used = KeyCounter.checked();
         boolean changed = false;
@@ -304,12 +304,13 @@ final class CraftingPlanCompactor {
             this.calculation.handlePausing();
             if (PseudoPatternDetails.isPseudo(recipe.pattern)
                 || recipe.pattern instanceof IAssemblerPattern assembler
-                && (assembler.canSubstitute() || assembler.canSubstituteFluids())) return null;
+                && CraftingCalculation.readPatternDescriptor(assembler,
+                    () -> assembler.canSubstitute() || assembler.canSubstituteFluids())) return null;
             for (int i = 0; i < recipe.keys.length; i++) {
                 if (recipe.in[i] > 0 && recipe.out[i] > 0) return null;
             }
             var bound = new Int2LongLinkedOpenHashMap();
-            for (var input : recipe.pattern.getInputs()) {
+            for (var input : CraftingCalculation.patternInputs(recipe.pattern)) {
                 var possible = input.possibleInputs();
                 var included = new IntOpenHashSet(possible.length);
                 for (var variant : possible) {
@@ -1432,11 +1433,11 @@ final class CraftingPlanCompactor {
         @Nullable
         static Recipe of(IPatternDetails pattern, long limit, CraftingPlanCompactor compactor) {
             final boolean substitutes = PseudoPatternDetails.unwrap(pattern) instanceof IAssemblerPattern assembler
-                && assembler.canSubstitute();
+                && CraftingCalculation.readPatternDescriptor(assembler, assembler::canSubstitute);
             final AEKey2LongMap inputs = new AEKey2LongMap.CheckedOpenHashMap();
             final AEKey2LongMap outputs = new AEKey2LongMap.CheckedOpenHashMap();
             final var slots = new ObjectArrayList<Slot>();
-            for (IPatternDetails.IInput input : pattern.getInputs()) {
+            for (IPatternDetails.IInput input : CraftingCalculation.patternInputs(pattern)) {
                 final GenericStack[] possible = input.possibleInputs();
                 if (possible.length == 0 || input.getMultiplier() <= 0) {
                     return null;
@@ -1466,7 +1467,7 @@ final class CraftingPlanCompactor {
                 }
                 slots.add(new Slot(input, amount, fixed, substitutes, groupKeys));
             }
-            for (GenericStack output : pattern.getOutputs()) {
+            for (GenericStack output : CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs)) {
                 if (output.amount() <= 0) {
                     return null;
                 }
@@ -1547,7 +1548,7 @@ final class CraftingPlanCompactor {
         }
 
         boolean makesFirst(AEKey key) {
-            final List<GenericStack> outputs = this.pattern.getOutputs();
+            final List<GenericStack> outputs = CraftingCalculation.readPatternDescriptor(this.pattern, this.pattern::getOutputs);
             return !outputs.isEmpty() && outputs.getFirst()
                                                 .what()
                                                 .equals(key);

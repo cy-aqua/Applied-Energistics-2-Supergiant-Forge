@@ -64,7 +64,8 @@ public final class TileCraftingTreeTest extends AENetworkedTile implements ICraf
     }
 
     public static boolean isCraftingTreeTestPattern(IPatternDetails patternDetails) {
-        if (patternDetails == null || !(patternDetails.getDefinition() instanceof AEItemKey definition)) {
+        if (patternDetails == null
+            || !(ae2.crafting.CraftingCalculation.readPatternDescriptor(patternDetails, patternDetails::getDefinition) instanceof AEItemKey definition)) {
             return false;
         }
 

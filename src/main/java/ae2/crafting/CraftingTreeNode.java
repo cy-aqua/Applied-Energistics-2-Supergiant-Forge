@@ -79,7 +79,7 @@ public class CraftingTreeNode {
                             CraftingTreeProcess par, int slot) {
         this.parent = par;
         this.parentSlot = slot;
-        this.parentInput = slot == -1 ? null : par.details.getInputs()[slot];
+        this.parentInput = slot == -1 ? null : par.inputs[slot];
         this.level = job.getLevel();
         this.job = job;
         this.what = findCraftedStack(cc, what);
@@ -163,7 +163,7 @@ public class CraftingTreeNode {
                         int emptySlot = CraftingTreeProcess.emptyInputSlot(details);
                         if (emptySlot >= 0) {
                             if (invalidInput == null) invalidInput = "inputSlot=" + emptySlot + ", options=[], definition="
-                                + details.getDefinition().toTag();
+                                + CraftingCalculation.readPatternDescriptor(details, details::getDefinition).toTag();
                             continue;
                         }
                         this.nodes.add(new CraftingTreeProcess(craftingService, job, details, this));

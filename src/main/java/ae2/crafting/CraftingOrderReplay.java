@@ -90,7 +90,8 @@ final class CraftingOrderReplay {
         var inputs = new ObjectOpenHashSet<AEKey>();
         for (int i = 0, size = steps.size(); i < size; i++) {
             var pattern = steps.get(i).pattern();
-            if (!pattern.supportsStaticExecution() || pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern))
+            if (pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern)
+                || !pattern.supportsStaticExecution())
                 return false;
             for (var input : pattern.getInputs()) {
                 var options = input.possibleInputs();

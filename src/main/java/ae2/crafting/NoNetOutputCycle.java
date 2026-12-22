@@ -67,7 +67,8 @@ public record NoNetOutputCycle(List<AEKey> items, List<IPatternDetails> patterns
         }
         lines.add(PlayerMessages.CraftingNoNetOutputCycle.text(chain));
         for (int i = 0, iLimit = this.patterns.size(); i < iLimit && i < MAX_LISTED; i++) {
-            var output = this.patterns.get(i).getPrimaryOutput().what().getDisplayName();
+            var pattern = this.patterns.get(i);
+            var output = CraftingCalculation.readPatternDescriptor(pattern, pattern::getPrimaryOutput).what().getDisplayName();
             var where = i < this.locations.size() ? this.locations.get(i) : null;
             var location = where == null ? null : where.location();
             if (where == null || where.machine() == null || location == null) {

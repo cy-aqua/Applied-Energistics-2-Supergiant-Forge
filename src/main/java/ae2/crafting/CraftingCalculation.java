@@ -273,12 +273,12 @@ public class CraftingCalculation {
         if (additionalPatterns instanceof RandomAccess) {
             for (int i = 0, size = additionalPatterns.size(); i < size; i++) {
                 var pattern = additionalPatterns.get(i);
-                var output = pattern.getPrimaryOutput();
+                var output = readPatternDescriptor(pattern, pattern::getPrimaryOutput);
                 patternsByOutput.computeIfAbsent(output.what(), ignored -> new ObjectArrayList<>()).add(pattern);
             }
         } else {
             for (var pattern : additionalPatterns) {
-                var output = pattern.getPrimaryOutput();
+                var output = readPatternDescriptor(pattern, pattern::getPrimaryOutput);
                 patternsByOutput.computeIfAbsent(output.what(), ignored -> new ObjectArrayList<>()).add(pattern);
             }
         }
@@ -292,7 +292,7 @@ public class CraftingCalculation {
 
     private static long computePatternOutputCount(IPatternDetails pattern, AEKey what) {
         long total = 0;
-        var outputs = pattern.getOutputs();
+        var outputs = readPatternDescriptor(pattern, pattern::getOutputs);
         if (outputs instanceof RandomAccess) {
             for (int i = 0, size = outputs.size(); i < size; i++) {
                 var output = outputs.get(i);
@@ -312,7 +312,7 @@ public class CraftingCalculation {
 
     private static long computePatternInputCount(IPatternDetails pattern, AEKey what) {
         long total = 0;
-        for (var input : pattern.getInputs()) {
+        for (var input : patternInputs(pattern)) {
             var possibleInputs = input.possibleInputs();
             for (var possibleInput : possibleInputs) {
                 if (what.matches(possibleInput)) {
@@ -335,7 +335,7 @@ public class CraftingCalculation {
 
     private static void accumulatePatternNet(KeyCounter netByKey, @Nullable Collection<AEKey> inputKeys,
                                              IPatternDetails pattern, long times) {
-        var outputs = pattern.getOutputs();
+        var outputs = readPatternDescriptor(pattern, pattern::getOutputs);
         if (outputs instanceof RandomAccess) {
             for (int i = 0, size = outputs.size(); i < size; i++) {
                 var output = outputs.get(i);
@@ -347,7 +347,7 @@ public class CraftingCalculation {
             }
         }
 
-        for (var input : pattern.getInputs()) {
+        for (var input : patternInputs(pattern)) {
             var possibleInputs = input.possibleInputs();
             if (possibleInputs.length == 0) {
                 continue;
@@ -390,6 +390,50 @@ public class CraftingCalculation {
     public static <T> T runOnMainThread(Supplier<T> action) {
         var calculation = ACTIVE_CALCULATION.get();
         return calculation == null ? action.get() : calculation.handOff(action);
+    }
+
+    public static boolean isNativePatternDescriptor(IPatternDetails pattern) {
+        var unwrapped = PseudoPatternDetails.unwrap(pattern);
+        return !(unwrapped instanceof IAssemblerPattern)
+            || unwrapped.getClass() == ae2.crafting.pattern.AECraftingPattern.class;
+    }
+
+    public static <T> T readPatternDescriptor(IPatternDetails pattern, Supplier<T> getter) {
+        return isNativePatternDescriptor(pattern) || !isCalculationThread()
+            ? getter.get() : runOnMainThread(getter);
+    }
+
+    // Keep dynamic accessors live. Never probe a foreign assembler input on the worker to decide if it needs a handoff.
+    public static IPatternDetails.IInput[] patternInputs(IPatternDetails pattern) {
+        if (isNativePatternDescriptor(pattern) || !isCalculationThread()) return pattern.getInputs();
+        return runOnMainThread(() -> {
+            var raw = pattern.getInputs();
+            var inputs = new IPatternDetails.IInput[raw.length];
+            for (int i = 0; i < raw.length; i++) inputs[i] = new MainThreadInput(raw[i]);
+            return inputs;
+        });
+    }
+
+    private record MainThreadInput(IPatternDetails.IInput delegate) implements IPatternDetails.IInput {
+        @Override
+        public GenericStack[] possibleInputs() {
+            return runOnMainThread(delegate::possibleInputs);
+        }
+
+        @Override
+        public long getMultiplier() {
+            return runOnMainThread(delegate::getMultiplier);
+        }
+
+        @Override
+        public boolean isValid(AEKey key, World world) {
+            return runOnMainThread(() -> delegate.isValid(key, world));
+        }
+
+        @Override
+        public AEKey getRemainingKey(AEKey key) {
+            return runOnMainThread(() -> delegate.getRemainingKey(key));
+        }
     }
 
     private static Set<AEKey> keysOf(KeyCounter counter) {
@@ -461,7 +505,8 @@ public class CraftingCalculation {
         KeyAmounts.add(plan.finalOutput().what(), plan.finalOutput().amount(), plan.intermediateFinalOutputAmount());
         if (plan instanceof CraftingPlan concrete && concrete.hasVerifiedOutputAmounts()) return;
         var crafted = new AEKey2LongMap.CheckedOpenHashMap();
-        plan.patternTimes().forEach((pattern, times) -> CollectionLoops.forEach(pattern.getOutputs(), output ->
+        plan.patternTimes().forEach((pattern, times) -> CollectionLoops.forEach(
+            readPatternDescriptor(pattern, pattern::getOutputs), output ->
             crafted.addTo(output.what(), KeyAmounts.multiply(output.what(), output.amount(), times))));
     }
 
@@ -631,7 +676,7 @@ public class CraftingCalculation {
     public boolean hasFixedFlow(IPatternDetails pattern) {
         if (patternStructure(pattern) != null) return true;
         if (PseudoPatternDetails.isPseudo(pattern) || !hasFixedAssemblerResult(pattern)) return false;
-        for (var input : pattern.getInputs()) {
+        for (var input : patternInputs(pattern)) {
             if (input.possibleInputs().length == 0) return false;
             for (var option : input.possibleInputs()) if (input.getRemainingKey(option.what()) != null) return false;
         }
@@ -639,7 +684,8 @@ public class CraftingCalculation {
     }
 
     public @Nullable CraftingPatternStructure patternStructure(IPatternDetails pattern) {
-        if (!pattern.supportsStaticExecution()) return null;
+        if (pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern)
+            || !pattern.supportsStaticExecution()) return null;
         if (patternStructures.containsKey(pattern)) return patternStructures.get(pattern);
         CraftingPatternStructure result;
         try {
@@ -656,7 +702,7 @@ public class CraftingCalculation {
     }
 
     public boolean hasStatefulReturns(IPatternDetails pattern) {
-        for (var input : pattern.getInputs()) {
+        for (var input : patternInputs(pattern)) {
             for (var option : input.possibleInputs()) if (input.getRemainingKey(option.what()) != null) return true;
         }
         if (pattern instanceof IAssemblerPattern assembler) {
@@ -667,10 +713,10 @@ public class CraftingCalculation {
     }
 
     private void addLocalInputs(Set<AEKey> scope, IPatternDetails pattern) {
-        for (var input : pattern.getInputs()) {
+        for (var input : patternInputs(pattern)) {
             for (var possible : input.possibleInputs()) scope.add(possible.what());
         }
-        for (var output : pattern.getOutputs()) scope.add(output.what());
+        for (var output : readPatternDescriptor(pattern, pattern::getOutputs)) scope.add(output.what());
         if (pattern instanceof IAssemblerPattern assembler) {
             var returned = assemblerSimulation(assembler).defaultRemainders();
             if (returned != null) for (var entry : returned) scope.add(entry.getKey());
@@ -713,7 +759,7 @@ public class CraftingCalculation {
             var outputs = KeyCounter.checked();
             for (var craftIterator = Object2LongMaps.fastIterator(localInventory.getCrafts()); craftIterator.hasNext(); ) {
                 var craft = craftIterator.next();
-                for (var output : craft.getKey().getOutputs())
+                for (var output : readPatternDescriptor(craft.getKey(), craft.getKey()::getOutputs))
                     outputs.add(output.what(),
                         KeyAmounts.multiply(output.what(), output.amount(), craft.getLongValue()));
             }
@@ -735,7 +781,8 @@ public class CraftingCalculation {
                                                                 long requested, CraftingSimulationState parent)
         throws InterruptedException {
         int candidateCount = candidates.size();
-        if (candidateCount == 0 || candidateCount == 1 && !candidates.getFirst().supportsStaticExecution()) return null;
+        if (candidateCount == 0 || candidateCount == 1
+            && (candidates.getFirst() instanceof IAssemblerPattern || !candidates.getFirst().supportsStaticExecution())) return null;
         if (this.graph != null) {
             var node = this.graph.getNodeFor(what);
             if (node != null && this.graph.getTopology().isCyclic(node)) return null;
@@ -940,7 +987,7 @@ public class CraftingCalculation {
         for (var patterns : this.patternCache.values()) known.addAll(patterns);
         if (this.graph != null) for (var node : this.graph.getAllNodes()) known.addAll(node.getPatternCandidates());
         for (var pattern : known) {
-            for (var output : pattern.getOutputs()) {
+            for (var output : readPatternDescriptor(pattern, pattern::getOutputs)) {
                 if (missing.get(output.what()) > 0) {
                     result.add(pattern);
                     break;
@@ -1154,7 +1201,7 @@ public class CraftingCalculation {
             ObjectArrayList<IPatternDetails> keep = null;
             for (int j = 0, count = candidates.size(); j < count; j++) {
                 var candidate = candidates.get(j);
-                if (CollectionLoops.anyMatch(candidate.getInputs(), input ->
+                if (CollectionLoops.anyMatch(patternInputs(candidate), input ->
                     input.possibleInputs().length > 0 && CollectionLoops.allMatch(input.possibleInputs(),
                         option -> option.what().equals(this.output)))) {
                     if (keep == null) keep = new ObjectArrayList<>(candidates);
@@ -1258,7 +1305,7 @@ public class CraftingCalculation {
     }
 
     private static boolean inputsReady(CraftingGraph graph, IPatternDetails pattern, boolean[] ready) {
-        for (var input : pattern.getInputs()) {
+        for (var input : patternInputs(pattern)) {
             var options = input.possibleInputs();
             if (options.length == 0) return false;
             for (var option : options) {
@@ -2311,7 +2358,7 @@ public class CraftingCalculation {
     }
 
     private boolean introducesShortage(CraftingGraphNode node, IPatternDetails candidate, KeyCounter missing) {
-        for (var input : candidate.getInputs()) {
+        for (var input : patternInputs(candidate)) {
             var options = input.possibleInputs();
             if (options.length != 1) continue;
             var key = options[0].what();
@@ -2516,7 +2563,7 @@ public class CraftingCalculation {
                         if (pattern == null || (node.isLocalUnit() && !"alternative-producers".equals(node.getLocalReason()))
                             || node.getWhat().equals(deficit.getKey())) continue;
                         long net = getPatternOutputCount(pattern, deficit.getKey());
-                        for (var input : pattern.getInputs()) {
+                        for (var input : patternInputs(pattern)) {
                             var options = input.possibleInputs();
                             if (options.length != 1) {
                                 net = 0;
@@ -2699,7 +2746,7 @@ public class CraftingCalculation {
                 for (var it = Object2LongMaps.fastIterator(craftingInventory.getCrafts()); it.hasNext(); ) {
                     var pattern = it.next().getKey();
                     if (!(pattern instanceof IAssemblerPattern)) continue;
-                    for (var input : pattern.getInputs()) {
+                    for (var input : patternInputs(pattern)) {
                         for (var possible : input.possibleInputs()) assemblerInputs.add(possible.what().getPrimaryKey());
                     }
                 }
@@ -2975,7 +3022,7 @@ public class CraftingCalculation {
                 long made = getPatternOutputCount(pattern, key);
                 if (made <= 0) continue;
                 long times = Long.MAX_VALUE, feedback = 0;
-                for (var input : pattern.getInputs()) {
+                for (var input : patternInputs(pattern)) {
                     var options = input.possibleInputs();
                     long templates;
                     if (options.length == 1) {
@@ -4007,7 +4054,7 @@ public class CraftingCalculation {
                 var pattern = patterns.get(i);
                 fp = hashCombine(fp, pattern.hashCode());
 
-                var inputs = pattern.getInputs();
+                var inputs = patternInputs(pattern);
                 fp = hashCombine(fp, inputs.length);
                 for (var input : inputs) {
                     var possibleInputs = input.possibleInputs();

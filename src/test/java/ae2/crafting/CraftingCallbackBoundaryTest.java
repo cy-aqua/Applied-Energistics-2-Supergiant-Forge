@@ -41,7 +41,15 @@ public class CraftingCallbackBoundaryTest extends CraftingRecipeTestSupport {
     private Runnable onValidate = () -> {};
 
     private void check(String name) {
-        assertSame(tick, Thread.currentThread(), name);
+        if (Thread.currentThread() != tick) {
+            var trace = new StringBuilder(name).append(" on ").append(Thread.currentThread().getName());
+            for (var frame : Thread.currentThread().getStackTrace()) {
+                if (frame.getClassName().startsWith("ae2.")) {
+                    trace.append("\n  at ").append(frame);
+                }
+            }
+            assertSame(tick, Thread.currentThread(), trace.toString());
+        }
         calls.add(name);
     }
 
@@ -253,6 +261,78 @@ public class CraftingCallbackBoundaryTest extends CraftingRecipeTestSupport {
         assertNotNull(failure);
         assertTrue(calls.containsAll(List.of("getDefinition", "getPrimaryOutput", "getInputs",
             "possibleInputs", "getMultiplier")), calls.toString());
+    }
+
+    @Test
+    void fullCalculationWithForeignNonSubstitutingAssemblerStaysOnTick() {
+        var f = new Fixture();
+        var rule = f.rule("full_calc_fixed", item(Items.CARROT), false,
+            new Slot[]{exact(charge(3))}, CraftingRemainderFixtures::remaining);
+        var pattern = foreign(rule.pattern);
+        var net = new CraftingTestNetwork();
+        net.addPattern(pattern, 0);
+        net.store(charge(3), 2);
+        calls.clear();
+        var plan = net.plan(item(Items.CARROT), 2);
+        assertTrue(plan.missingItems().isEmpty(), plan.missingItems().toString());
+        assertEquals(2L, plan.patternTimes().getLong(pattern));
+        assertEquals(2L, plan.usedItems().get(charge(3)));
+        assertTrue(calls.containsAll(List.of("getDefinition", "getInputs", "possibleInputs", "getMultiplier",
+            "getOutputs", "canSubstitute", "canSubstituteFluids", "fillCraftingGrid", "assemble",
+            "getRemainingItems")), calls.toString());
+    }
+
+    @Test
+    void fullCalculationWithForeignSubstitutingAndClosureAssemblerStaysOnTick() {
+        var f = new Fixture();
+        var rule = f.rule("full_calc_sub", item(Items.CARROT), true,
+            new Slot[]{variant(charge(3), key -> key.getItem() == Items.PAPER, Items.PAPER)},
+            CraftingRemainderFixtures::remaining);
+        var originalInput = rule.pattern.getInputs()[0];
+        var singleTemplate = new GenericStack[]{originalInput.possibleInputs()[0]};
+        var foreignInput = (IPatternDetails.IInput) Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[]{IPatternDetails.IInput.class}, (proxy, method, args) -> {
+                check(method.getName());
+                if (method.getName().equals("possibleInputs")) return singleTemplate;
+                if (method.getName().equals("isValid")) return true;
+                return method.invoke(originalInput, args);
+            });
+        var pattern = (IAssemblerPattern) Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[]{IAssemblerPattern.class}, (proxy, method, args) -> {
+                if (method.getName().equals("equals")) return proxy == args[0];
+                if (method.getName().equals("hashCode")) return System.identityHashCode(proxy);
+                if (method.getName().equals("toString")) return "foreign substituting single-template assembler";
+                check(method.getName());
+                if (method.getName().equals("getInputs")) return new IPatternDetails.IInput[]{foreignInput};
+                return method.invoke(rule.pattern, args);
+            });
+        var net = new CraftingTestNetwork();
+        net.addPattern(pattern, 0);
+        // Also provide a craftable fuzzy substitute (charge(5) from apple) to exercise closure + findCraftedStack + tree construction.
+        var makeCharge5 = f.rule("make_charge5", charge(5), false,
+            new Slot[]{exact(item(Items.APPLE))}, CraftingRemainderFixtures::remaining);
+        net.addPattern(makeCharge5.pattern, 0);
+
+        // Case 1: stock has different NBT variant charge(4).
+        net.store(charge(4), 1);
+        calls.clear();
+        var stockPlan = net.plan(item(Items.CARROT), 1);
+        assertTrue(stockPlan.missingItems().isEmpty(), stockPlan.missingItems().toString());
+        assertEquals(1L, stockPlan.patternTimes().getLong(pattern));
+        assertEquals(1L, stockPlan.usedItems().get(charge(4)));
+        assertTrue(calls.containsAll(List.of("getInputs", "possibleInputs", "getMultiplier", "isValid",
+            "getOutputs", "canSubstitute", "fillCraftingGrid", "assemble")), calls.toString());
+
+        // Case 2: no charge in stock, only apple -> must discover craftable substitute charge(5) via closure & tree.
+        net.stock.clear();
+        net.store(item(Items.APPLE), 1);
+        calls.clear();
+        var craftedSubPlan = net.plan(item(Items.CARROT), 1);
+        assertTrue(craftedSubPlan.missingItems().isEmpty(), craftedSubPlan.missingItems().toString());
+        assertEquals(1L, craftedSubPlan.patternTimes().getLong(pattern));
+        assertEquals(1L, craftedSubPlan.usedItems().get(item(Items.APPLE)));
+        assertTrue(calls.containsAll(List.of("getDefinition", "getInputs", "possibleInputs", "getMultiplier",
+            "isValid", "getOutputs", "canSubstitute", "fillCraftingGrid", "assemble")), calls.toString());
     }
 
     public static class OptionalType {}

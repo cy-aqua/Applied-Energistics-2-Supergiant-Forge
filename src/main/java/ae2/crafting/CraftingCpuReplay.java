@@ -106,45 +106,12 @@ final class CraftingCpuReplay {
     // Identity matters: neither a single template nor a third-party equality implementation proves safety.
     private final Set<IPatternDetails.IInput> exactInputs = new ReferenceOpenHashSet<>();
 
-    private static boolean nativeDescriptor(IPatternDetails pattern) {
-        return !(pattern instanceof IAssemblerPattern) || pattern.getClass() == AECraftingPattern.class;
-    }
-
     static <T> T read(IPatternDetails pattern, Supplier<T> getter) {
-        return nativeDescriptor(pattern) ? getter.get() : CraftingCalculation.runOnMainThread(getter);
+        return CraftingCalculation.readPatternDescriptor(pattern, getter);
     }
 
-    // Keep dynamic accessors live. Never probe a foreign input on the worker to decide if it needs a handoff.
     static IPatternDetails.IInput[] replayInputs(IPatternDetails pattern) {
-        if (nativeDescriptor(pattern) || !CraftingCalculation.isCalculationThread()) return pattern.getInputs();
-        return CraftingCalculation.runOnMainThread(() -> {
-            var raw = pattern.getInputs();
-            var inputs = new IPatternDetails.IInput[raw.length];
-            for (int i = 0; i < raw.length; i++) inputs[i] = new MainThreadInput(raw[i]);
-            return inputs;
-        });
-    }
-
-    private record MainThreadInput(IPatternDetails.IInput delegate) implements IPatternDetails.IInput {
-        @Override
-        public GenericStack[] possibleInputs() {
-            return CraftingCalculation.runOnMainThread(delegate::possibleInputs);
-        }
-
-        @Override
-        public long getMultiplier() {
-            return CraftingCalculation.runOnMainThread(delegate::getMultiplier);
-        }
-
-        @Override
-        public boolean isValid(AEKey key, World world) {
-            return CraftingCalculation.runOnMainThread(() -> delegate.isValid(key, world));
-        }
-
-        @Override
-        public AEKey getRemainingKey(AEKey key) {
-            return CraftingCalculation.runOnMainThread(() -> delegate.getRemainingKey(key));
-        }
+        return CraftingCalculation.patternInputs(pattern);
     }
 
     private CraftingCpuReplay(CraftingCalculation calculation, ICraftingPlan plan, KeyCounter extra) {

@@ -76,7 +76,7 @@ public class CraftingTreeProcess {
     private final CraftingCalculation job;
     private final ICraftingService craftingService;
     private final @Nullable CraftingAssemblerSimulation assemblerSimulation;
-    private final IPatternDetails.IInput[] inputs;
+    final IPatternDetails.IInput[] inputs;
     private final List<GenericStack> outputs;
     /*
      * Per input slot: how much of a catalyst one craft gives back, and the container a precise input leaves. Both only
@@ -103,7 +103,7 @@ public class CraftingTreeProcess {
     private boolean batchedSlots;
 
     static int emptyInputSlot(IPatternDetails pattern) {
-        var inputs = pattern.getInputs();
+        var inputs = CraftingCalculation.patternInputs(pattern);
         for (int i = 0; i < inputs.length; i++)
             if (inputs[i].possibleInputs().length == 0) return i;
         return -1;
@@ -118,8 +118,8 @@ public class CraftingTreeProcess {
         this.craftingService = cc;
         this.assemblerSimulation = details instanceof IAssemblerPattern assembler
             ? job.assemblerSimulation(assembler) : null;
-        this.inputs = details.getInputs();
-        var patternOutputs = details.getOutputs();
+        this.inputs = CraftingCalculation.patternInputs(details);
+        var patternOutputs = CraftingCalculation.readPatternDescriptor(details, details::getOutputs);
         this.outputs = patternOutputs instanceof RandomAccess ? patternOutputs : new ObjectArrayList<>(patternOutputs);
         this.slotNodes = new CraftingTreeNode[this.inputs.length];
 
@@ -218,7 +218,8 @@ public class CraftingTreeProcess {
         var requested = this.parent == null ? null : this.parent.getWhat();
         // With substitutions, the variant a craft takes decides what it leaves
         boolean substitutes = PseudoPatternDetails.unwrap(this.details) instanceof IAssemblerPattern assembler
-            && (assembler.canSubstitute() || assembler.canSubstituteFluids());
+            && CraftingCalculation.readPatternDescriptor(assembler,
+                () -> assembler.canSubstitute() || assembler.canSubstituteFluids());
         for (int x = 0; x < this.inputs.length; x++) {
             var input = this.inputs[x];
             var primaryInput = input.possibleInputs()[0];
@@ -896,7 +897,9 @@ public class CraftingTreeProcess {
     }
 
     void addTreeRequestTimes(long times) {
-        this.treeRequestTimes = KeyAmounts.add(this.details.getPrimaryOutput().what(), this.treeRequestTimes, times);
+        this.treeRequestTimes = KeyAmounts.add(
+            CraftingCalculation.readPatternDescriptor(this.details, this.details::getPrimaryOutput).what(),
+            this.treeRequestTimes, times);
     }
 
     private void recordTreeInputDisplayAmount(CraftingSimulationState inv, CraftingTreeNode node,

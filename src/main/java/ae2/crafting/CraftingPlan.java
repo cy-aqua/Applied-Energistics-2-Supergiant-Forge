@@ -98,7 +98,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
         long crafted = 0;
         for (var entryIterator = Object2LongMaps.fastIterator(patternTimes); entryIterator.hasNext(); ) {
             var entry = entryIterator.next();
-            for (var output : entry.getKey().getOutputs()) {
+            for (var output : CraftingCalculation.readPatternDescriptor(entry.getKey(), entry.getKey()::getOutputs)) {
                 if (finalOutput.matches(output)) {
                     crafted = KeyAmounts.add(finalOutput, crafted,
                         KeyAmounts.multiply(finalOutput, entry.getLongValue(), output.amount()));
@@ -169,7 +169,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
             long added = entry.getLongValue() - this.patternTimes.getLong(entry.getKey());
             if (added <= 0) continue;
             additionalBytes += added;
-            for (var input : entry.getKey().getInputs()) {
+            for (var input : CraftingCalculation.patternInputs(entry.getKey())) {
                 if (input.possibleInputs().length == 0) continue;
                 var first = input.possibleInputs()[0];
                 additionalBytes += (double) added * first.amount() * input.getMultiplier()
