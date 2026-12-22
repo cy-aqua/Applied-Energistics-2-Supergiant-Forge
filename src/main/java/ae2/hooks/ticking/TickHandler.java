@@ -225,6 +225,10 @@ public final class TickHandler {
             }
         }
 
+        // Capture each node before disconnecting any of its peers changes grid service state.
+        for (var node : toDestroy) {
+            node.prepareForWorldUnload();
+        }
         Object[] nodes = toDestroy.elements();
         for (int i = 0, size = toDestroy.size(); i < size; i++) {
             ((GridNode) nodes[i]).destroy();

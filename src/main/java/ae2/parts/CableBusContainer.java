@@ -665,15 +665,20 @@ public class CableBusContainer implements IPartHost, ICableBusContainer {
             }
 
             NBTTagCompound partData = new NBTTagCompound();
-            NBTTagCompound visualData = new NBTTagCompound();
-            part.writeVisualStateToNBT(visualData);
-            if (!Platform.isNbtEmpty(visualData)) {
-                partData.setTag("visual", visualData);
-            }
-
             part.writeToNBT(partData);
             ResourceLocation id = IPartItem.getId(part.getPartItem());
             partData.setString("id", id.toString());
+
+            // Forge omits the entire tile if an exception escapes the save.
+            try {
+                NBTTagCompound visualData = new NBTTagCompound();
+                part.writeVisualStateToNBT(visualData);
+                if (!Platform.isNbtEmpty(visualData)) {
+                    partData.setTag("visual", visualData);
+                }
+            } catch (RuntimeException ex) {
+                AELog.warn(ex, "Skipping optional visual state for {} on {}", id, NBT_KEY_SIDES[i]);
+            }
             data.setTag(NBT_KEY_SIDES[i], partData);
         }
     }

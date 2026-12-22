@@ -130,6 +130,9 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
      */
     @Nullable
     private NBTTagCompound savedData;
+    // A second shutdown save can run after the world has already dismantled its grids.
+    @Nullable
+    private NBTTagCompound unloadData;
 
     public <T> GridNode(WorldServer level,
                         T owner,
@@ -150,6 +153,10 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
     // The unchecked cast is safe because the constructor is correctly typed and ties logicalHost and listener together
     @SuppressWarnings("unchecked")
     public <T> void callListener(ListenerCallback<T> callback) {
+        // Topology changes during world teardown must not wake devices or notify neighbors.
+        if (isUnloading()) {
+            return;
+        }
         var typedOwner = (T) this.owner;
         var typedListener = (IGridNodeListener<T>) listener;
         callback.call(typedListener, typedOwner, this);
@@ -313,6 +320,16 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
         }
     }
 
+    boolean isUnloading() {
+        return unloadData != null;
+    }
+
+    public void prepareForWorldUnload() {
+        if (myGrid != null && unloadData == null) {
+            unloadData = captureNodeData();
+        }
+    }
+
     public void destroy() {
         // Allows connection destroy logic to know that this node is
         // no longer available.
@@ -450,14 +467,18 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
         return true;
     }
 
+    private NBTTagCompound captureNodeData() {
+        var data = new NBTTagCompound();
+        data.setInteger("p", this.owningPlayerId);
+        this.myGrid.saveNodeData(this, data);
+        return data;
+    }
+
     public void saveToNBT(String name, NBTTagCompound nodeData) {
-        if (this.myGrid != null) {
-
-            var node = new NBTTagCompound();
-            node.setInteger("p", this.owningPlayerId);
-            this.myGrid.saveNodeData(this, node);
-
-            nodeData.setTag(name, node);
+        if (unloadData != null) {
+            nodeData.setTag(name, unloadData.copy());
+        } else if (myGrid != null) {
+            nodeData.setTag(name, captureNodeData());
         } else {
             nodeData.removeTag(name);
         }

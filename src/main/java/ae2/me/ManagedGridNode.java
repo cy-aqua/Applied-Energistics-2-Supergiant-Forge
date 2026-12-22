@@ -20,6 +20,7 @@ package ae2.me;
 
 import ae2.api.features.IPlayerRegistry;
 import ae2.api.networking.GridFlags;
+import ae2.api.networking.IGrid;
 import ae2.api.networking.IGridNode;
 import ae2.api.networking.IGridNodeListener;
 import ae2.api.networking.IGridNodeService;
@@ -108,7 +109,15 @@ public class ManagedGridNode implements IManagedGridNode {
 
     @Override
     public IGridNode getNode() {
-        return this.node;
+        // World unload destroys GridNodes directly, without clearing their managed wrappers.
+        return isReady() ? this.node : null;
+    }
+
+    @Override
+    @Nullable
+    public IGrid getGrid() {
+        // Unlike IGridNode.grid(), this API permits a detached node.
+        return isReady() ? node.getMyGrid() : null;
     }
 
     @Override
@@ -129,23 +138,17 @@ public class ManagedGridNode implements IManagedGridNode {
 
     @Override
     public boolean isReady() {
-        return initData == null && node != null;
+        return initData == null && node != null && node.isReady() && !node.isUnloading();
     }
 
     @Override
     public boolean isActive() {
-        if (this.node == null) {
-            return false;
-        }
-        return this.node.isActive();
+        return isReady() && this.node.isActive();
     }
 
     @Override
     public boolean isOnline() {
-        if (this.node == null) {
-            return false;
-        }
-        return this.node.isOnline();
+        return isReady() && this.node.isOnline();
     }
 
     @Override
@@ -156,10 +159,7 @@ public class ManagedGridNode implements IManagedGridNode {
 
     @Override
     public boolean hasGridBooted() {
-        if (this.node == null) {
-            return false;
-        }
-        return this.node.hasGridBooted();
+        return isReady() && this.node.hasGridBooted();
     }
 
     @Override

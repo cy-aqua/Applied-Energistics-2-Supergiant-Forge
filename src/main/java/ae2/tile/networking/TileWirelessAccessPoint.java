@@ -121,7 +121,9 @@ public class TileWirelessAccessPoint extends AENetworkedInvTile
     @Override
     protected void saveVisualState(NBTTagCompound data) {
         super.saveVisualState(data);
-        data.setInteger("clientFlags", getCurrentClientFlags());
+        if (getMainNode().isReady()) {
+            data.setInteger("clientFlags", getCurrentClientFlags());
+        }
     }
 
     @Override

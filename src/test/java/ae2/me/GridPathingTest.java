@@ -45,6 +45,7 @@ import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.text.ITextComponent;
 import net.minecraft.world.World;
@@ -529,6 +530,23 @@ class GridPathingTest {
         assertEquals(3, visitedNodes.size());
         assertEquals(3, visitedConnections.size());
         assertTrue(GridSplitDetector.isConnected(second, topology.controller));
+    }
+
+    @Test
+    void secondSaveAfterWorldUnloadRetainsTheOriginalNodeData() {
+        var node = new Topology(ChannelMode.DEFAULT).controller;
+        node.markReady();
+        node.setOwningPlayerId(42);
+        var first = new NBTTagCompound();
+        node.saveToNBT("gn", first);
+        assertEquals(42, first.getCompoundTag("gn").getInteger("p"));
+
+        node.prepareForWorldUnload();
+        node.callListener((listener, owner, raw) -> Assertions.fail("Unexpected teardown callback"));
+        node.destroy();
+        var second = new NBTTagCompound();
+        node.saveToNBT("gn", second);
+        assertEquals(first, second);
     }
 
     @Test

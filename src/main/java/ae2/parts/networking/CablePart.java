@@ -250,8 +250,9 @@ public abstract class CablePart extends AEBasePart implements ICablePart {
             var part = this.getHost().getPart(thisSide);
             if (part != null) {
                 int channels = 0;
-                if (part.getGridNode() != null) {
-                    for (var gc : part.getGridNode().getConnections()) {
+                var sideNode = part.getGridNode();
+                if (sideNode != null) {
+                    for (var gc : sideNode.getConnections()) {
                         channels = Math.max(channels, gc.getUsedChannels());
                     }
                 }
@@ -282,7 +283,8 @@ public abstract class CablePart extends AEBasePart implements ICablePart {
 
     private byte getVisualChannels(int channels) {
         var node = getGridNode();
-        if (node == null) {
+        var grid = getMainNode().getGrid();
+        if (node == null || grid == null) {
             return 0;
         }
 
@@ -292,7 +294,7 @@ public abstract class CablePart extends AEBasePart implements ICablePart {
             default -> 0;
         };
 
-        if (node.grid().getPathingService().channelMode() == ChannelMode.INFINITE) {
+        if (grid.getPathingService().channelMode() == ChannelMode.INFINITE) {
             return channels <= 0 ? 0 : visualMaxChannels;
         }
 
@@ -356,10 +358,17 @@ public abstract class CablePart extends AEBasePart implements ICablePart {
         super.writeVisualStateToNBT(data);
 
         if (!isClientSide()) {
+            if (!getMainNode().isReady()) {
+                return;
+            }
             updateConnections();
             var packet = new PacketBuffer(Unpooled.buffer());
-            writeToStream(packet);
-            readFromStream(packet);
+            try {
+                writeToStream(packet);
+                readFromStream(packet);
+            } finally {
+                packet.release();
+            }
         }
 
         for (var side : EnumFacing.VALUES) {

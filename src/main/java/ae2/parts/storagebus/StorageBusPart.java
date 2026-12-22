@@ -183,7 +183,7 @@ public class StorageBusPart extends UpgradeablePart
     }
 
     protected void scheduleUpdate() {
-        if (isClientSide()) {
+        if (isClientSide() || !getMainNode().isReady()) {
             return;
         }
 

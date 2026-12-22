@@ -222,7 +222,9 @@ public class InterfaceLogic implements ICraftingForceStartRequester, IUpgradeabl
         IGrid grid = mainNode.getGrid();
         this.networkStorage = grid != null ? grid.getStorageService().getInventory() : NullInventory.of();
         this.neighborsActive = this.mainNode.isActive();
-        this.notifyNeighbors();
+        if (grid != null) {
+            this.notifyNeighbors();
+        }
     }
 
     @Override

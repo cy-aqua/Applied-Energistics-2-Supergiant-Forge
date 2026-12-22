@@ -132,9 +132,13 @@ public class AEBaseTile extends TileEntity implements ITickable, ICustomName {
         }
 
         NBTTagCompound visualData = new NBTTagCompound();
-        this.saveVisualState(visualData);
-        if (!visualData.isEmpty()) {
-            data.setTag("visual", visualData);
+        try {
+            this.saveVisualState(visualData);
+            if (!visualData.isEmpty()) {
+                data.setTag("visual", visualData);
+            }
+        } catch (RuntimeException ex) {
+            AELog.warn(ex, "Skipping optional visual state for {} at {}", getClass().getName(), pos);
         }
 
         if (this.customName != null) {

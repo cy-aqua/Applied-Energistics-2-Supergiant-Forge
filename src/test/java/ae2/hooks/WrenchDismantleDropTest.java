@@ -393,7 +393,7 @@ class WrenchDismantleDropTest {
         ((net.minecraft.util.NonNullList<ItemStack>) stacksField.get(appEngInv)).set(slot, stack);
     }
 
-    private static TestWorld newTestWorld() throws Exception {
+    static TestWorld newTestWorld() throws Exception {
         var world = allocate(TestWorld.class);
         var unsafe = unsafe();
         unsafe.putObject(world, unsafe.objectFieldOffset(World.class.getField("rand")), new Random(0L));
@@ -495,7 +495,7 @@ class WrenchDismantleDropTest {
         }
     }
 
-    private static class TestWorld extends World {
+    static class TestWorld extends World {
         Map<BlockPos, IBlockState> states;
         Map<BlockPos, TileEntity> tiles;
         List<ItemStack> spawnedItems;

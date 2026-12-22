@@ -109,17 +109,13 @@ public class TileCableBus extends AEBaseTile implements IPartHost, IInWorldGridN
     @Override
     public void onReady() {
         super.onReady();
-        if (this.cableBus.isEmpty()) {
-            if (this.world != null && this.world.getTileEntity(this.pos) == this) {
-                this.world.destroyBlock(this.pos, true);
-            }
-        } else {
-            this.cableBus.addToWorld();
-            if (this.world != null && this.world.isRemote) {
-                this.queueClientRenderRefresh();
-                this.refreshLightValue(true);
-                this.onVisualStateUpdated();
-            }
+        // Forge can recreate an empty tile after a missing or failed load. Only explicit
+        // part removal or failed placement may clean up the block.
+        this.cableBus.addToWorld();
+        if (this.world != null && this.world.isRemote) {
+            this.queueClientRenderRefresh();
+            this.refreshLightValue(true);
+            this.onVisualStateUpdated();
         }
     }
 
