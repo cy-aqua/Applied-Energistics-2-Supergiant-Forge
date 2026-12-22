@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CraftingRealPatternPlanningTest extends CraftingRecipeTestSupport {
@@ -546,19 +547,38 @@ class CraftingRealPatternPlanningTest extends CraftingRecipeTestSupport {
 
     @ParameterizedTest
     @ValueSource(ints = {0, 8})
-    void customRingSearchChecksDeclaredInputsBeforeUnrelatedVariants(int alternatives) {
+    void customRingDefersTruncatedSearchAndSelectsDeclaredInputsOnCompleteRetry(int alternatives) {
         var pattern = ringPattern(true, true);
         var inv = new ListCraftingInventory(key -> {});
         for (int meta = 0; meta < 14; meta++) inv.list.add(AEItemKey.of(new ItemStack(Items.DYE, 1, meta)), 8);
         var plate = AEItemKey.of(new ItemStack(Items.DYE, 1, 15));
         var alternative = AEItemKey.of(new ItemStack(Items.DYE, 1, 14));
+        // The declared phase finds a valid grid, but the wider search cannot prove the final choice.
+        // Do not accept the tentative winner or mutate the inventory on this attempt.
+        var simulation = new CraftingAssemblerSimulation(pattern, CraftingTestNetwork.world());
         if (alternatives == 0) {
-            var simulation = new CraftingAssemblerSimulation(pattern, CraftingTestNetwork.world());
+            assertNull(simulation.select(inv, true));
+            assertEquals(ae2.core.localization.PlayerMessages.CraftingGridSearchLimit,
+                simulation.selectionFailure(pattern.getPrimaryOutput().what(), 1, "ring").getDiagnosticReason());
+        } else {
+            inv.list.add(alternative, alternatives);
+            var deferredOutputs = new KeyCounter();
+            var deferredReturns = new KeyCounter();
+            assertNull(CraftingCpuHelper.extractPatternInputs(pattern, inv, CraftingTestNetwork.world(),
+                deferredOutputs, deferredReturns, 1));
+            assertEquals(alternatives, inv.list.get(alternative));
+            assertTrue(deferredOutputs.isEmpty() && deferredReturns.isEmpty());
+        }
+        for (int meta = 0; meta < 14; meta++) {
+            var key = AEItemKey.of(new ItemStack(Items.DYE, 1, meta));
+            assertEquals(8, inv.list.get(key));
+            if (meta >= 2) inv.list.remove(key);
+        }
+        if (alternatives == 0) {
             var result = simulation.select(inv, true);
             assertNotNull(result);
             materials(result.consumed(), plate, 8);
         } else {
-            inv.list.add(alternative, alternatives);
             var outputs = new KeyCounter();
             var inputs = CraftingCpuHelper.extractPatternInputs(pattern, inv, CraftingTestNetwork.world(),
                 outputs, new KeyCounter(), 1);

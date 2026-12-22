@@ -146,6 +146,8 @@ final class CraftingPlanCompactor {
         } catch (AmountOverflowException overflow) {
             throw overflow;
         } catch (CraftingCalculationFailure | ArithmeticException unbalanced) {
+            if (unbalanced instanceof CraftingCalculationFailure failure
+                && failure.getMessageKey() == PlayerMessages.CraftingTooLong) throw failure;
             compacted = plan;
         }
         if (compacted != plan && CraftingCpuReplay.runs(compacted, calculation)) {

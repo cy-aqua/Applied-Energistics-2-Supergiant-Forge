@@ -38,6 +38,7 @@ import ae2.core.definitions.AEItems;
 import ae2.core.network.InitNetwork;
 import ae2.core.network.clientbound.CraftingJobStatusPacket;
 import ae2.crafting.BatchCraftingPlan;
+import ae2.crafting.CraftingAssemblerSimulation;
 import ae2.crafting.CraftingLink;
 import ae2.crafting.TemporaryProviderCarrier;
 import ae2.crafting.inv.ICraftingInventory;
@@ -567,7 +568,11 @@ public class CraftingCpuLogic {
                     int pushedPatterns = 0;
                     this.confirmedDispatchPatterns = 0;
                     try {
-                        pushedPatterns = executeCrafting(remainingOperations, cc, eg, cluster.getLevel());
+                        int availableOps = remainingOperations;
+                        pushedPatterns = tickDispatchBudgetNanos > 0
+                            ? CraftingAssemblerSimulation.duringDispatch(tickDispatchStartNanos + tickDispatchBudgetNanos,
+                                () -> executeCrafting(availableOps, cc, eg, cluster.getLevel()))
+                            : executeCrafting(availableOps, cc, eg, cluster.getLevel());
                     } finally {
                         // Also retain confirmed work when a later callback throws before executeCrafting returns.
                         completedThisTick += Math.max(pushedPatterns, this.confirmedDispatchPatterns);
@@ -613,7 +618,10 @@ public class CraftingCpuLogic {
 
         this.executingCrafting = true;
         try {
-            return dispatchCrafting(job, maxPatterns, energyService, level, providersForPattern);
+            long budget = resolveDispatchTimeBudgetNanos();
+            if (budget <= 0) return dispatchCrafting(job, maxPatterns, energyService, level, providersForPattern);
+            return CraftingAssemblerSimulation.duringDispatch(System.nanoTime() + budget,
+                () -> dispatchCrafting(job, maxPatterns, energyService, level, providersForPattern));
         } finally {
             this.executingCrafting = false;
         }

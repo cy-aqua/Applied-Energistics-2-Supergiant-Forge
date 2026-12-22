@@ -28,6 +28,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 /**
  * Complete-grid allocation and deterministic state transitions. Caches belong to one calculation, never a world.
@@ -39,6 +40,43 @@ public final class CraftingAssemblerSimulation {
 
     private static final int CACHE_SIZE = 256;
     private static final int MAX_GRID_CHOICES = 65_536;
+    // Bound internal nodes as well as leaves. A branch can reject every candidate before its first grid.
+    private static final int MAX_SEARCH_STEPS = 4_194_304;
+    private int stepLimit = MAX_SEARCH_STEPS;
+
+    void setStepLimitForTest(int limit) {
+        stepLimit = limit;
+    }
+
+    // The CPU probes several multipliers before extraction. They share one absolute tick deadline.
+    // A truncated probe must not be interpreted as a smaller, feasible multiplier.
+    private static final ThreadLocal<DispatchWindow> DISPATCH = new ThreadLocal<>();
+
+    private static final class DispatchWindow {
+        final long deadline;
+        boolean deferred;
+
+        DispatchWindow(long deadline) {
+            this.deadline = deadline;
+        }
+
+        boolean expired() {
+            return deferred || System.nanoTime() - deadline >= 0;
+        }
+    }
+
+    public static int duringDispatch(long deadline, IntSupplier work) {
+        var previous = DISPATCH.get();
+        if (previous != null && previous.deadline - deadline <= 0) return work.getAsInt();
+        DISPATCH.set(new DispatchWindow(deadline));
+        try {
+            return work.getAsInt();
+        } finally {
+            if (previous == null) DISPATCH.remove();
+            else DISPATCH.set(previous);
+        }
+    }
+
     private static final long DEFAULT_CALC_SELECTION_TIME_BUDGET_NANOS = 250_000_000L;
     private static final long DEFAULT_STANDALONE_SELECTION_TIME_BUDGET_NANOS = 2_000_000_000L;
     private static final Object CACHE_MISS = new Object();
@@ -85,6 +123,8 @@ public final class CraftingAssemblerSimulation {
                                                         World level, KeyCounter outputs, KeyCounter containers,
                                                         int multiplier) {
         if (multiplier <= 0) return null;
+        var window = DISPATCH.get();
+        if (window != null && window.expired()) return null;
         var simulation = new CraftingAssemblerSimulation(assembler, level);
         // A provider receives per-slot bags, not a sequence of grids. Keep a merged push homogeneous so
         // independently draining those bags cannot recombine two valid grids into an invalid one.
@@ -103,7 +143,7 @@ public final class CraftingAssemblerSimulation {
             }
         };
         var choice = simulation.select(scaled, false);
-        if (choice == null) return null;
+        if (choice == null || window != null && window.expired()) return null;
         var table = new KeyCounter[assembler.getInputs().length];
         for (int i = 0; i < table.length; i++) {
             table[i] = KeyCounter.checked();
@@ -246,7 +286,7 @@ public final class CraftingAssemblerSimulation {
             }
             if (options.isEmpty()) {
                 return new SelectionFailure(PlayerMessages.CraftingNoInputCandidate, slot, allowMissing,
-                    available, null, null, 0, 0, templatesSeen, understockedTemplates, invalidTemplates, false);
+                    available, null, null, 0, 0, templatesSeen, understockedTemplates, invalidTemplates, false, 0);
             }
             choices.add(options);
         }
@@ -343,7 +383,7 @@ public final class CraftingAssemblerSimulation {
                     Perf176.add("selectScan", System.nanoTime() - scanStart);
                 }
                 lastFailure = new SelectionFailure(PlayerMessages.CraftingNoInputCandidate, slot, allowMissing,
-                    available, null, null, 0, 0, templatesSeen, understockedTemplates, invalidTemplates, false);
+                    available, null, null, 0, 0, templatesSeen, understockedTemplates, invalidTemplates, false, 0);
                 return null;
             }
             choices.add(options);
@@ -387,38 +427,42 @@ public final class CraftingAssemblerSimulation {
         if (calc != null) {
             long calcRem = calc.remainingWallNanos();
             if (calcRem <= 0L || calc.isTimeLimitExceeded()) {
-                throw new CraftingCalculationFailure(PlayerMessages.CraftingTooLong);
+                throw calc.selectionLimitExceeded();
             }
             budgetNanos = budgetNanos > 0L ? Math.min(budgetNanos, calcRem) : calcRem;
         }
         var search = new Search(available, inputs, choices, order, allowMissing, craftableInputs, budgetNanos, calc);
-        if (combinations > MAX_GRID_CHOICES && pattern instanceof AECraftingPattern) {
-            search.visitDeclaredFirst();
-        } else {
-            search.visit(0, 0);
+        try {
+            if (combinations > MAX_GRID_CHOICES && pattern instanceof AECraftingPattern) {
+                search.visitDeclaredFirst();
+            } else {
+                search.visit(0, 0);
+            }
+            // A single external callback cannot be preempted and may have consumed the entire budget.
+            search.checkDeadline();
+        } finally {
+            if (Perf176.active) {
+                Perf176.add("selectSearch", System.nanoTime() - searchStart);
+                Perf176.addHit("grid", pattern, search.gridHits);
+            }
+            if (search.exhausted) {
+                // evaluate() memoizes individual grids during traversal, including the tentative best.
+                results.clear();
+                if (search.dispatch != null) search.dispatch.deferred = true;
+            }
         }
-        if (Perf176.active) {
-            Perf176.add("selectSearch", System.nanoTime() - searchStart);
-            Perf176.addHit("grid", pattern, search.gridHits);
+        if (search.exhausted && calc != null) {
+            throw calc.selectionLimitExceeded();
         }
-        if (search.calculationTimedOut) {
-            throw new CraftingCalculationFailure(PlayerMessages.CraftingTooLong);
-        }
-        var result = search.best == null ? null : result(search.bestInputs, search.best);
+        var result = search.exhausted || search.best == null ? null : result(search.bestInputs, search.best);
         if (result == null) {
             lastFailure = new SelectionFailure(search.failureReason(), -1, allowMissing, available, search.firstRejectedInputs,
-                search.firstRejected, search.completeChoices, search.stockRejections, 0, 0, 0, search.timeBudgetExceeded);
+                search.firstRejected, search.completeChoices, search.stockRejections, 0, 0, 0, search.timeBudgetExceeded, search.steps);
         }
-        // A large search may have evicted its winning grid. Keep that evaluation for narrower replay inventories.
+        if (search.exhausted) return null;
         if (search.best != null) results.put(search.bestInputs, search.best);
-        // Never cache a time-truncated search result as an authoritative failure for future queries with fresh budget,
-        // unless a valid grid was already found.
-        if (!search.timeBudgetExceeded || result != null) {
-            selections.put(selection, result == null ? lastFailure : result);
-        }
-        // An exhaustive missing-mode search that found a fully stocked grid also solved real-stock mode,
-        // provided that mode enumerates exactly the same choices. A truncated search cannot prove this.
-        if (allowMissing && search.bestMissing == 0 && search.completeChoices < MAX_GRID_CHOICES && !search.timeBudgetExceeded) {
+        selections.put(selection, result == null ? lastFailure : result);
+        if (allowMissing && search.bestMissing == 0) {
             selections.put(new Selection(choices, available, false, null), result);
         }
         return result;
@@ -585,10 +629,11 @@ public final class CraftingAssemblerSimulation {
     private record SelectionFailure(PlayerMessages reason, int slot, boolean allowMissing, AEKey2LongMap available,
                                     @Nullable List<List<GenericStack>> rejectedInputs, @Nullable Evaluation rejected,
                                     int evaluatedGrids, long stockRejections, int templatesSeen, int understockedTemplates,
-                                    int invalidTemplates, boolean timeBudgetExceeded) implements SelectionOutcome {
+                                    int invalidTemplates, boolean timeBudgetExceeded, int steps) implements SelectionOutcome {
         String describe() {
             var detail = new StringBuilder("allowMissing=").append(allowMissing).append(", inputSlot=").append(slot)
                 .append(", evaluatedGrids=").append(evaluatedGrids).append(", gridLimit=").append(MAX_GRID_CHOICES)
+                .append(", searchSteps=").append(steps)
                 .append(", timeBudgetExceeded=").append(timeBudgetExceeded)
                 .append(", stockRejectedBranches=").append(stockRejections).append(", observedStock=[");
             available.forEachEntry((key, amount) -> detail.append(key.toTag()).append('=').append(amount).append(';'));
@@ -712,7 +757,9 @@ public final class CraftingAssemblerSimulation {
         int completeChoices;
         int gridHits;
         boolean timeBudgetExceeded;
-        boolean calculationTimedOut;
+        final DispatchWindow dispatch = ownerCalculation == null ? DISPATCH.get() : null;
+        boolean exhausted;
+        int steps;
         Evaluation best;
         List<List<GenericStack>> bestInputs;
         Evaluation firstRejected;
@@ -735,19 +782,29 @@ public final class CraftingAssemblerSimulation {
             Arrays.setAll(selected, i -> KeyCounter.checked());
         }
 
-        private boolean budgetExhausted() {
-            if (completeChoices >= MAX_GRID_CHOICES || timeBudgetExceeded || calculationTimedOut) return true;
-            if ((completeChoices & 63) == 0 && completeChoices > 0) {
-                if (calculation != null && calculation.isTimeLimitExceeded()) {
-                    calculationTimedOut = true;
-                    return true;
-                }
-                if (hasTimeBudget && System.nanoTime() - timeDeadline >= 0L) {
-                    timeBudgetExceeded = true;
-                    return true;
-                }
+        private boolean checkDeadline() {
+            if (calculation != null && calculation.isCancelledForSearch()) {
+                exhausted = true;
+                throw new java.util.concurrent.CancellationException("Crafting calculation cancelled");
             }
-            return false;
+            if (calculation != null && calculation.isTimeLimitExceeded()
+                || dispatch != null && dispatch.expired()
+                || hasTimeBudget && System.nanoTime() - timeDeadline >= 0L) {
+                timeBudgetExceeded = true;
+                exhausted = true;
+            }
+            return exhausted;
+        }
+
+        // Count each recursion and candidate probe, including pruned prefixes and stock rejections.
+        private boolean stopBeforeStep() {
+            if (exhausted) return true;
+            if (steps >= stepLimit || completeChoices >= MAX_GRID_CHOICES) {
+                exhausted = true;
+                return true;
+            }
+            steps++;
+            return (steps == 1 || (steps & 63) == 0) && checkDeadline();
         }
 
         // A single unrelated metadata variant in the first slot can exhaust the grid budget.
@@ -776,21 +833,21 @@ public final class CraftingAssemblerSimulation {
             options = declared;
             visit(0, 0);
             options = all;
-            if (narrowed) visit(0, 0);
+            if (narrowed && !checkDeadline()) visit(0, 0);
         }
 
         PlayerMessages failureReason() {
-            if (completeChoices >= MAX_GRID_CHOICES || timeBudgetExceeded) return PlayerMessages.CraftingGridSearchLimit;
+            if (exhausted) return PlayerMessages.CraftingGridSearchLimit;
             if (firstRejected == null) return PlayerMessages.CraftingGridInsufficientStock;
             var nativeFailure = firstRejected.assemblyFailure();
             return nativeFailure == null ? PlayerMessages.CraftingGridOutputMismatch : nativeFailure.reason();
         }
 
         void visit(int depth, long missing) {
-            if (missing > bestMissing || budgetExhausted()) return;
+            if (stopBeforeStep() || missing > bestMissing) return;
             if (depth == order.length) {
                 gridHits++;
-                if (++completeChoices > MAX_GRID_CHOICES) return;
+                completeChoices++;
                 var key = new ObjectArrayList<List<GenericStack>>(selected.length);
                 for (var bag : selected) {
                     var stacks = new ObjectArrayList<GenericStack>();
@@ -824,14 +881,14 @@ public final class CraftingAssemblerSimulation {
         }
 
         private void visitUnits(int depth, int index, long units, int start, long missing) {
-            if (missing > bestMissing || budgetExhausted()) return;
+            if (stopBeforeStep() || missing > bestMissing) return;
             if (units == 0) {
                 visit(depth + 1, missing);
                 return;
             }
             var candidates = options.get(index);
             for (int optionIndex = start, optionIndexLimit = candidates.size(); optionIndex < optionIndexLimit; optionIndex++) {
-                if (budgetExhausted()) break;
+                if (stopBeforeStep()) break;
                 var option = candidates.get(optionIndex);
                 long count = option.amount();
                 long held = this.available.getLong(option.what());

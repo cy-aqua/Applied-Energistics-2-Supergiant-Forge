@@ -191,7 +191,11 @@ public class CraftingCalculation {
     private int missingSuppression = 0;
     private boolean running = false;
     private boolean done = false;
-    private boolean cancelled = false;
+    private volatile boolean cancelled = false;
+
+    boolean isCancelledForSearch() {
+        return cancelled || Thread.currentThread().isInterrupted();
+    }
     @Nullable
     private Thread workerThread;
     private int time = 5;
@@ -1333,6 +1337,12 @@ public class CraftingCalculation {
 
     void setTimeLimitNanosForTest(long limitNanos) {
         this.testTimeLimitNanos = limitNanos;
+    }
+
+    // A bounded selection is incomplete. Alternative planning must not swallow this as a bad recipe.
+    CraftingCalculationFailure selectionLimitExceeded() {
+        limitExceeded = true;
+        return new CraftingCalculationFailure(PlayerMessages.CraftingTooLong);
     }
 
     boolean isTimeLimitExceeded() {
