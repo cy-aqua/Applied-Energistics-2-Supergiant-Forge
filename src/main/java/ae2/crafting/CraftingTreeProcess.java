@@ -670,7 +670,7 @@ public class CraftingTreeProcess {
      */
     private long requestAssembler(CraftingSimulationState inventory, long requested, boolean partial)
         throws InterruptedException, CraftBranchFailure {
-        Perf176.hit("requestAssembler",details); long done = 0;
+        long done = 0;
         while (done < requested) {
             this.job.handlePausing();
             var marker = this.job.createCalculationMarker();
@@ -683,7 +683,6 @@ public class CraftingTreeProcess {
                 acquireInputs(step, keys, selected, null, requested - done, false);
                 var result = this.assemblerSimulation.select(step, false);
                 if (result == null && acquireInputs(step, keys, selected, null, requested - done, true)) {
-                    Perf176.hit("retry", details);
                     result = this.assemblerSimulation.select(step, false);
                 }
                 if (result == null) throw this.assemblerSimulation.selectionFailure(this.parent.getWhat(),

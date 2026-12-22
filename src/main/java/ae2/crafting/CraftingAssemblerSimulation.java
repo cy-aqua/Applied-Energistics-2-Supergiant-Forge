@@ -182,15 +182,10 @@ public final class CraftingAssemblerSimulation {
     @Nullable Result select(ICraftingInventory inventory, boolean allowMissing,
                             @Nullable List<GenericStack> craftableInputs) {
         if (CraftingCalculation.isCalculationThread()) {
-            if (!Perf176.skipWorkerCache && (inventory instanceof IndexedInventory
-                || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class)) {
-                long probeStart = Perf176.active ? System.nanoTime() : 0L;
+            if (inventory instanceof IndexedInventory
+                || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class) {
                 var probe = trySelectCached(inventory, allowMissing, craftableInputs);
                 if (probe != CACHE_MISS) {
-                    if (Perf176.active) {
-                        Perf176.add("selectWorker", System.nanoTime() - probeStart);
-                        Perf176.hit("workerCache", pattern);
-                    }
                     if (probe instanceof Result result) return result;
                     if (probe instanceof SelectionFailure failure) {
                         lastFailure = failure;
@@ -201,18 +196,7 @@ public final class CraftingAssemblerSimulation {
             }
             return CraftingCalculation.runOnMainThread(() -> select(inventory, allowMissing, craftableInputs));
         }
-        long started = Perf176.active ? System.nanoTime() : 0L;
-        try {
-            var result = measured(inventory, allowMissing, craftableInputs);
-            if (Perf176.active && result != null && !result.returned().isEmpty())
-                result.returned().forEach((k, n) -> Perf176.returns.add("RETURN_OPTION " + pattern.getPrimaryOutput() + " " + n + " " + k.toTag()));
-            return result;
-        } finally {
-            if (Perf176.active) {
-                Perf176.add("select", System.nanoTime() - started);
-                Perf176.hit("select", pattern);
-            }
-        }
+        return selectOnMainThread(inventory, allowMissing, craftableInputs);
     }
 
     /**
@@ -238,7 +222,7 @@ public final class CraftingAssemblerSimulation {
             var declared = input.possibleInputs();
             var exact = pattern instanceof AECraftingPattern nativePattern
                 ? nativePattern.exactCandidate(input) : null;
-            if (!Perf176.baseline && exact != null) {
+            if (exact != null) {
                 var key = exact.what();
                 if (!available.containsKey(key)) {
                     available.put(key, inventory.extract(key, capacity, Actionable.SIMULATE));
@@ -290,7 +274,7 @@ public final class CraftingAssemblerSimulation {
             }
             choices.add(options);
         }
-        if (!Perf176.baseline && pattern.getClass() == AECraftingPattern.class) {
+        if (pattern.getClass() == AECraftingPattern.class) {
             var relevant = new AEKey2LongMap.OpenHashMap();
             for (int i = 0; i < inputs.length; i++) {
                 for (var option : choices.get(i)) {
@@ -305,8 +289,7 @@ public final class CraftingAssemblerSimulation {
         return cachedSelection == null ? CACHE_MISS : cachedSelection;
     }
 
-    private Result measured(ICraftingInventory inventory, boolean allowMissing, List<GenericStack> craftableInputs) {
-        long scanStart = Perf176.active ? System.nanoTime() : 0L;
+    private Result selectOnMainThread(ICraftingInventory inventory, boolean allowMissing, List<GenericStack> craftableInputs) {
         lastFailure = null;
         var inputs = pattern.getInputs();
         long capacity = 0;
@@ -318,7 +301,6 @@ public final class CraftingAssemblerSimulation {
         var available = new AEKey2LongMap.OpenHashMap();
         var choices = new ObjectArrayList<List<GenericStack>>(inputs.length);
         long combinations = 1;
-        int directHits = 0, scanHits = 0, optionHits = 0;
         for (int slot = 0, inputCount = inputs.length; slot < inputCount; slot++) {
             var input = inputs[slot];
             var options = new ObjectArrayList<GenericStack>();
@@ -327,11 +309,10 @@ public final class CraftingAssemblerSimulation {
             var declared = input.possibleInputs();
             var exact = pattern instanceof AECraftingPattern nativePattern
                 ? nativePattern.exactCandidate(input) : null;
-            if (!Perf176.baseline && exact != null && (inventory instanceof IndexedInventory
+            if (exact != null && (inventory instanceof IndexedInventory
                 || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class)) {
                 var key = exact.what();
                 if (!available.containsKey(key)) {
-                    directHits++;
                     available.put(key, inventory.extract(key, capacity, Actionable.SIMULATE));
                 }
                 if (available.getLong(key) >= exact.amount()) options.add(exact);
@@ -341,7 +322,6 @@ public final class CraftingAssemblerSimulation {
                 if (p > 0 && possible.equals(declared[0])) continue;
                 for (var key : inventory.findFuzzyTemplates(possible.what())) {
                     templatesSeen++;
-                    scanHits++;
                     if (!available.containsKey(key)) {
                         available.put(key, inventory.extract(key, capacity, Actionable.SIMULATE));
                     }
@@ -374,14 +354,7 @@ public final class CraftingAssemblerSimulation {
                 }
                 if (!options.contains(first)) options.add(first);
             }
-            optionHits += options.size();
             if (options.isEmpty()) {
-                if (Perf176.active) {
-                    Perf176.addHit("direct", pattern, directHits);
-                    Perf176.addHit("scan", pattern, scanHits);
-                    Perf176.addHit("option", pattern, optionHits);
-                    Perf176.add("selectScan", System.nanoTime() - scanStart);
-                }
                 lastFailure = new SelectionFailure(PlayerMessages.CraftingNoInputCandidate, slot, allowMissing,
                     available, null, null, 0, 0, templatesSeen, understockedTemplates, invalidTemplates, false, 0);
                 return null;
@@ -393,7 +366,7 @@ public final class CraftingAssemblerSimulation {
         // crafts without changing this search. New variants, depleted inputs and missing-item mode remain in the key.
         // Retain ordered alternatives and only the quantities this grid can spend. Rebuild after
         // enumeration so a newly eligible variant changes the key. Never share across simulations.
-        if (!Perf176.baseline && pattern.getClass() == AECraftingPattern.class) {
+        if (pattern.getClass() == AECraftingPattern.class) {
             var relevant = new AEKey2LongMap.OpenHashMap();
             for (int i = 0; i < inputs.length; i++) {
                 for (var option : choices.get(i)) {
@@ -406,19 +379,11 @@ public final class CraftingAssemblerSimulation {
         }
         var selection = new Selection(choices, available, allowMissing, craftableInputs);
         var cachedSelection = selections.get(selection);
-        if (Perf176.active) {
-            Perf176.addHit("direct", pattern, directHits);
-            Perf176.addHit("scan", pattern, scanHits);
-            Perf176.addHit("option", pattern, optionHits);
-            Perf176.add("selectScan", System.nanoTime() - scanStart);
-            if (cachedSelection != null) Perf176.hit("cache", pattern);
-        }
         if (cachedSelection instanceof Result result) return result;
         if (cachedSelection instanceof SelectionFailure failure) {
             lastFailure = failure;
             return null;
         }
-        long searchStart = Perf176.active ? System.nanoTime() : 0L;
         var order = new Integer[inputs.length];
         for (int i = 0; i < order.length; i++) order[i] = i;
         Arrays.sort(order, Comparator.comparingInt(i -> choices.get(i).size()));
@@ -441,10 +406,6 @@ public final class CraftingAssemblerSimulation {
             // A single external callback cannot be preempted and may have consumed the entire budget.
             search.checkDeadline();
         } finally {
-            if (Perf176.active) {
-                Perf176.add("selectSearch", System.nanoTime() - searchStart);
-                Perf176.addHit("grid", pattern, search.gridHits);
-            }
             if (search.exhausted) {
                 // evaluate() memoizes individual grids during traversal, including the tentative best.
                 results.clear();
@@ -674,7 +635,7 @@ public final class CraftingAssemblerSimulation {
      * Required stock before this same complete grid can execute a sequential batch.
      */
     long required(Result result, AEKey key, long crafts) {
-        if (!Perf176.skipWorkerCache && result.returned.isEmpty()) {
+        if (result.returned.isEmpty()) {
             long in = result.consumed.get(key);
             return KeyAmounts.add(key, in, KeyAmounts.multiply(key, Math.max(0, in - result.output.get(key)), crafts - 1));
         }
@@ -755,7 +716,6 @@ public final class CraftingAssemblerSimulation {
         long uncraftable;
         long bestUncraftable = Long.MAX_VALUE;
         int completeChoices;
-        int gridHits;
         boolean timeBudgetExceeded;
         final DispatchWindow dispatch = ownerCalculation == null ? DISPATCH.get() : null;
         boolean exhausted;
@@ -846,7 +806,6 @@ public final class CraftingAssemblerSimulation {
         void visit(int depth, long missing) {
             if (stopBeforeStep() || missing > bestMissing) return;
             if (depth == order.length) {
-                gridHits++;
                 completeChoices++;
                 var key = new ObjectArrayList<List<GenericStack>>(selected.length);
                 for (var bag : selected) {
@@ -913,8 +872,8 @@ public final class CraftingAssemblerSimulation {
                 selected[index].add(option.what(), count);
                 visitUnits(depth, index, units - 1, optionIndex, LongMath.saturatedAdd(missing, addedMissing));
                 selected[index].remove(option.what(), count);
-                if (!Perf176.baseline && selected[index].get(option.what()) == 0) selected[index].remove(option.what());
-                if (!Perf176.baseline && already == 0) taken.remove(option.what());
+                if (selected[index].get(option.what()) == 0) selected[index].remove(option.what());
+                if (already == 0) taken.remove(option.what());
                 else taken.remove(option.what(), count);
                 uncraftable = previousUncraftable;
             }

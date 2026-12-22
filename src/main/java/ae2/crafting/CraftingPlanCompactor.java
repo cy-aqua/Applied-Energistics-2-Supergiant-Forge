@@ -1039,7 +1039,7 @@ final class CraftingPlanCompactor {
             return result;
         }
         this.candidateKeys.clear();
-        if (!Perf176.skipWorkerCache && CraftingCalculation.isCalculationThread()) {
+        if (CraftingCalculation.isCalculationThread()) {
             IntArrayList uncached = null;
             for (int variant : slot.fixed) {
                 this.candidateKeys.set(variant);

@@ -332,7 +332,6 @@ public final class TickHandler {
             return;
         }
 
-        ae2.crafting.Perf176.tick(this.grids.tickOrder());
         for (var grid : this.grids.tickOrder()) {
             try {
                 grid.onServerEndTick();

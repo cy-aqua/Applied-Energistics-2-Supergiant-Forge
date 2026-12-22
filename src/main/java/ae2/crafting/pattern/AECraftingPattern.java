@@ -404,7 +404,7 @@ public class AECraftingPattern implements IAssemblerPattern {
             return CraftingCalculation.runOnMainThread(() -> isItemValid(slot, key, level));
         }
 
-        if (!ae2.crafting.Perf176.skipStandardMatch && slot >= 0 && slot < sparseToCompressed.length) {
+        if (slot >= 0 && slot < sparseToCompressed.length) {
             int inputIdx = sparseToCompressed[slot];
             if (inputIdx >= 0 && !isInputCandidate(inputs[inputIdx], key)) {
                 return false;
@@ -453,13 +453,10 @@ public class AECraftingPattern implements IAssemblerPattern {
         // to match the corresponding slot ingredient (or its horizontal mirror for tight shaped grids),
         // or at least one recipe ingredient otherwise. Custom recipes retain the conservative fallback.
         var type = recipe.getClass();
-        boolean standard = ae2.crafting.Perf176.skipStandardMatch
-            ? (type == ShapedRecipes.class || type == ShapelessRecipes.class
-                || type == ShapedOreRecipe.class || type == ShapelessOreRecipe.class)
-            : STANDARD_INGREDIENT_MATCHING.get(type);
+        boolean standard = STANDARD_INGREDIENT_MATCHING.get(type);
         if (!standard) return true;
         var ingredients = recipe.getIngredients();
-        if (!ae2.crafting.Perf176.skipStandardMatch && recipe instanceof IShapedRecipe shaped
+        if (recipe instanceof IShapedRecipe shaped
             && input instanceof Input own
             && shaped.getRecipeWidth() == this.sparseWidth && shaped.getRecipeHeight() == this.sparseHeight) {
             int width = shaped.getRecipeWidth();

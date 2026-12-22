@@ -209,8 +209,7 @@ public class GraphBuilder {
         if (PseudoPatternDetails.isPseudo(pattern)) return true;
         if (pattern instanceof IAssemblerPattern assembler) {
             boolean hasFluidSub = assembler.canSubstituteFluids()
-                && (ae2.crafting.Perf176.skipWorkerCache
-                    || pattern.getClass() != ae2.crafting.pattern.AECraftingPattern.class
+                && (pattern.getClass() != ae2.crafting.pattern.AECraftingPattern.class
                     || ((ae2.crafting.pattern.AECraftingPattern) pattern).hasFluidSubstitutedInput());
             if (assembler.canSubstitute() || hasFluidSub) return false;
         }

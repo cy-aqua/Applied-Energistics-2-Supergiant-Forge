@@ -128,7 +128,7 @@ final class CraftingCpuReplay {
         }
         ObjectArrayList<IPatternDetails.IInput> remainderInputs = null;
         ObjectArrayList<AEKey> remainderKeys = null;
-        boolean batchRemainders = !Perf176.skipWorkerCache && CraftingCalculation.isCalculationThread();
+        boolean batchRemainders = CraftingCalculation.isCalculationThread();
         for (int i = 0, iLimit = this.tasks.size(); i < iLimit; i++) {
             var task = ((Task) this.taskElements[i]);
             for (int outputIndex = 0, outputIndexLimit = task.outputCount; outputIndex < outputIndexLimit; outputIndex++) {
@@ -213,17 +213,15 @@ final class CraftingCpuReplay {
         calculation.handlePausing();
         var order = CraftingDispatchOrder.forPlan(plan);
         if (!order.isEmpty()) return CraftingOrderReplay.requiredStock(plan, order, calculation);
-        if (!Perf176.skipWorkerCache) {
-            var fast = new CraftingCpuReplay(calculation, plan, KeyCounter.checked());
-            if (fast.orderFree()) {
-                boolean[] needsReplay = new boolean[1];
-                var fastRequired = fast.orderFreeRequiredStock(plan, needsReplay);
-                if (!needsReplay[0]) {
-                    if (fastRequired == null) return null;
-                    fast.initialInventory = new AEKey2LongMap.CheckedOpenHashMap();
-                    fast.recordAllocations(plan);
-                    return fastRequired;
-                }
+        var fast = new CraftingCpuReplay(calculation, plan, KeyCounter.checked());
+        if (fast.orderFree()) {
+            boolean[] needsReplay = new boolean[1];
+            var fastRequired = fast.orderFreeRequiredStock(plan, needsReplay);
+            if (!needsReplay[0]) {
+                if (fastRequired == null) return null;
+                fast.initialInventory = new AEKey2LongMap.CheckedOpenHashMap();
+                fast.recordAllocations(plan);
+                return fastRequired;
             }
         }
         var replay = execute(plan, calculation, KeyCounter.checked(), true);
@@ -391,54 +389,41 @@ final class CraftingCpuReplay {
      */
     private static CraftingCpuReplay execute(ICraftingPlan plan, CraftingCalculation calculation,
                                              KeyCounter extra, boolean required) throws InterruptedException {
-        boolean recordPerf = Perf176.active;
-        long wallStart = recordPerf ? System.nanoTime() : 0L;
-        var threads = recordPerf ? java.lang.management.ManagementFactory.getThreadMXBean() : null;
-        boolean cpuSupported = threads != null && threads.isCurrentThreadCpuTimeSupported();
-        long cpuStart = cpuSupported ? threads.getCurrentThreadCpuTime() : 0L;
-        try {
-            if (recordPerf) Perf176.add("execute", 0);
-            if (!required && plan instanceof CraftingPlan concrete && staticProcessingPlan(plan)) {
-                var candidate = new CraftingCpuReplay(calculation, plan, extra);
-                try {
-                    if (candidate.runComponents(concrete)) {
-                        candidate.completed = true;
-                        return candidate;
-                    }
-                } catch (ArithmeticException unsuitableComponentOrder) {
-                    // Retry using the general replay when the component shortcut overflows.
+        if (!required && plan instanceof CraftingPlan concrete && staticProcessingPlan(plan)) {
+            var candidate = new CraftingCpuReplay(calculation, plan, extra);
+            try {
+                if (candidate.runComponents(concrete)) {
+                    candidate.completed = true;
+                    return candidate;
                 }
-            }
-            var replay = new CraftingCpuReplay(calculation, plan, extra);
-            replay.recordDispatchOrder = CollectionLoops.noneMatch(plan.patternTimes().keySet(), pattern -> pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern));
-            replay.completed = replay.run(required);
-            if (!replay.exactCertificate && replay.recordDispatchOrder) {
-                var fair = new CraftingCpuReplay(calculation, plan, extra);
-                fair.conservative = true;
-                fair.recordDispatchOrder = false;
-                fair.completed = fair.run(required);
-                return fair;
-            }
-            return replay;
-        } finally {
-            if (recordPerf) {
-                Perf176.add("replayWall", System.nanoTime() - wallStart);
-                if (cpuSupported) Perf176.add("replayCpu", Math.max(0L, threads.getCurrentThreadCpuTime() - cpuStart));
+            } catch (ArithmeticException unsuitableComponentOrder) {
+                // Retry using the general replay when the component shortcut overflows.
             }
         }
+        var replay = new CraftingCpuReplay(calculation, plan, extra);
+        replay.recordDispatchOrder = CollectionLoops.noneMatch(plan.patternTimes().keySet(), pattern -> pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern));
+        replay.completed = replay.run(required);
+        if (!replay.exactCertificate && replay.recordDispatchOrder) {
+            var fair = new CraftingCpuReplay(calculation, plan, extra);
+            fair.conservative = true;
+            fair.recordDispatchOrder = false;
+            fair.completed = fair.run(required);
+            return fair;
+        }
+        return replay;
     }
 
-    private static boolean staticProcessingPlan(ICraftingPlan plan) { Perf176.add("staticChecks",0);
+    private static boolean staticProcessingPlan(ICraftingPlan plan) {
         for (var iterator = Object2LongMaps.fastIterator(plan.patternTimes()); iterator.hasNext(); ) {
             var pattern = iterator.next().getKey();
             if (!pattern.supportsStaticExecution() || pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern))
-                return Perf176.hit(pattern instanceof IAssemblerPattern?"staticAssembler":PseudoPatternDetails.isPseudo(pattern)?"staticPseudo":"staticUnsupported",pattern);
+                return false;
             for (var input : pattern.getInputs()) {
                 var options = input.possibleInputs();
                 if (options.length != 1 || options[0].amount() <= 0 || input.getMultiplier() <= 0
-                    || input.getRemainingKey(options[0].what()) != null) return Perf176.hit(options.length!=1?"staticOptions":options[0].amount()<=0?"staticAmount":input.getMultiplier()<=0?"staticMultiplier":"staticReturn",pattern);
+                    || input.getRemainingKey(options[0].what()) != null) return false;
             }
-            if (CollectionLoops.anyMatch(pattern.getOutputs(), output -> output.amount() <= 0)) return Perf176.hit("staticOutput",pattern);
+            if (CollectionLoops.anyMatch(pattern.getOutputs(), output -> output.amount() <= 0)) return false;
         }
         return true;
     }
@@ -878,11 +863,11 @@ final class CraftingCpuReplay {
             var pattern = task.pattern;
             if (pattern instanceof IAssemblerPattern assembler) {
                 boolean hasFluidSub = assembler.canSubstituteFluids()
-                    && (Perf176.skipWorkerCache || pattern.getClass() != AECraftingPattern.class
+                    && (pattern.getClass() != AECraftingPattern.class
                         || ((AECraftingPattern) pattern).hasFluidSubstitutedInput());
                 if (hasFluidSub) return false;
                 if (assembler.canSubstitute()) {
-                    if (Perf176.skipWorkerCache || pattern.getClass() != AECraftingPattern.class) return false;
+                    if (pattern.getClass() != AECraftingPattern.class) return false;
                     for (var input : task.inputs) {
                         var possible = input.possibleInputs();
                         if (possible.length == 0 || possible[0].amount() <= 0 || input.getMultiplier() <= 0) return false;
@@ -947,7 +932,7 @@ final class CraftingCpuReplay {
             }
             return Boolean.TRUE;
         };
-        return (!Perf176.skipWorkerCache && CraftingCalculation.isCalculationThread())
+        return CraftingCalculation.isCalculationThread()
             ? Boolean.TRUE.equals(CraftingCalculation.runOnMainThread(verify))
             : Boolean.TRUE.equals(verify.get());
     }
@@ -1049,9 +1034,7 @@ final class CraftingCpuReplay {
         for (int i = 0; i < materialCount; i++) held[i] = this.inventory.getLong(materials[i]);
         var wakeups = new StaticWakeups(materialCount);
         int remainingTasks = this.indexedTasks.length;
-        int passCount = 0;
-        try {
-        for (int pass = 0; pass < this.maximumPasses; pass++) { passCount++;
+        for (int pass = 0; pass < this.maximumPasses; pass++) {
             if (remainingTasks == 0) {
                 storeStaticInventory(materials, held);
                 return true;
@@ -1101,9 +1084,6 @@ final class CraftingCpuReplay {
             }
         }
         return false;
-        } finally {
-            if (Perf176.active) Perf176.addCount("passes", passCount);
-        }
     }
 
     private void storeStaticInventory(Object[] materials, long[] held) {
@@ -1132,9 +1112,7 @@ final class CraftingCpuReplay {
         var previousCrafted = new ObjectArrayList<Task>(this.tasks.size());
         var previousDelta = new AEKey2LongMap.CheckedOpenHashMap(this.tasks.size());
         var idle = new ObjectArrayList<Task>();
-        int passCount = 0;
-        try {
-        for (int pass = 0; pass < this.maximumPasses; pass++) { passCount++;
+        for (int pass = 0; pass < this.maximumPasses; pass++) {
             if (this.recordDispatchOrder || captureWindow) this.passOrder = new ObjectArrayList<>();
             crafted.clear();
             idle.clear();
@@ -1228,9 +1206,6 @@ final class CraftingCpuReplay {
         }
         this.passLimitReached = true;
         return false;
-        } finally {
-            if (Perf176.active) Perf176.addCount("passes", passCount);
-        }
     }
 
     /**
@@ -1444,7 +1419,6 @@ final class CraftingCpuReplay {
         private final IPatternDetails.IInput[] slots;
         private final GenericStack[] templates;
         private final KeyCounter needed = KeyCounter.checked();
-        private boolean blocked;
 
         private ExactDemand(IPatternDetails.IInput[] inputs) {
             slots = inputs.clone();
@@ -1474,14 +1448,11 @@ final class CraftingCpuReplay {
             }
             // Re-prove against current net stock, including cycle reservations, on every visit.
             // No generation counter or stale partial missing set can suppress a newly feasible craft.
-            boolean shortNow = false;
             for (var e : needed) {
                 long n = e.getLongValue();
-                if (stock.extract(e.getKey(), n, Actionable.SIMULATE) < n) shortNow = true;
+                if (stock.extract(e.getKey(), n, Actionable.SIMULATE) < n) return true;
             }
-            if (shortNow) Perf176.hit(blocked ? "blocked" : "precheck", pattern);
-            blocked = shortNow;
-            return shortNow;
+            return false;
         }
     }
 
@@ -1489,16 +1460,11 @@ final class CraftingCpuReplay {
     private @Nullable Taken takeOnce(Task task) {
         var pattern = task.pattern;
         if (pattern instanceof IAssemblerPattern assembler && CraftingCalculation.isCalculationThread()) {
-            // Keep the first handoff on legacy mode (skipWorkerCache): shortages() needs the simulator.
             if (task.assemblerSimulation != null && task.demand != null
                 && task.demand.insufficient((AECraftingPattern) pattern, view(task))) return null;
-            if (Perf176.skipWorkerCache) {
-                return CraftingCalculation.runOnMainThread(() -> takeOnce(task));
-            }
             if (task.assemblerSimulation == null)
                 task.assemblerSimulation = this.calculation.assemblerSimulation(assembler);
         }
-        if (Perf176.active && !Perf176.cleanMode) Perf176.hit("takeOnce", pattern);
         var keys = this.takenKeys;
         var containers = this.takenContainers;
         keys.clear();
@@ -1620,8 +1586,7 @@ final class CraftingCpuReplay {
     private ObjectArrayList<GenericStack> candidates(IPatternDetails.IInput input) {
         var result = this.candidates.get(input);
         if (result == null) {
-            if (!Perf176.skipWorkerCache && CraftingCalculation.isCalculationThread()
-                && input.possibleInputs().length > 1) {
+            if (CraftingCalculation.isCalculationThread() && input.possibleInputs().length > 1) {
                 result = CraftingCalculation.runOnMainThread(() -> computeCandidates(input));
             } else {
                 result = computeCandidates(input);
@@ -1806,7 +1771,7 @@ final class CraftingCpuReplay {
             this.pattern = pattern;
             this.singleStep = new CraftingDispatchOrder.Step(pattern, 1);
             this.inputs = pattern.getInputs();
-            this.demand = !Perf176.skipPrecheck && pattern instanceof AECraftingPattern nativePattern ? ExactDemand.capture(nativePattern) : null;
+            this.demand = pattern instanceof AECraftingPattern nativePattern ? ExactDemand.capture(nativePattern) : null;
             var outputs = pattern.getOutputs();
             if (outputs instanceof ObjectArrayList<?> list) {
                 this.outputs = list.elements();
