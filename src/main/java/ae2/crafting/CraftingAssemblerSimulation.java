@@ -33,6 +33,10 @@ import java.util.function.Consumer;
  * Complete-grid allocation and deterministic state transitions. Caches belong to one calculation, never a world.
  */
 public final class CraftingAssemblerSimulation {
+    // A positive exact extraction is also enumerable in these inventories. External adapters
+    // may hide keys from fuzzy enumeration even when extract(SIMULATE) would succeed.
+    interface IndexedInventory extends ICraftingInventory {}
+
     private static final int CACHE_SIZE = 256;
     private static final int MAX_GRID_CHOICES = 65_536;
     private final IAssemblerPattern pattern;
@@ -145,7 +149,18 @@ public final class CraftingAssemblerSimulation {
             var seen = new ObjectOpenHashSet<GenericStack>();
             int templatesSeen = 0, understockedTemplates = 0, invalidTemplates = 0;
             var declared = input.possibleInputs();
-            for (int p = 0; p < declared.length; p++) {
+            var exact = pattern instanceof AECraftingPattern nativePattern
+                ? nativePattern.exactCandidate(input) : null;
+            if (exact != null && (inventory instanceof IndexedInventory
+                || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class)) {
+                var key = exact.what();
+                if (!available.containsKey(key)) {
+                    Perf176.hit("direct", pattern);
+                    available.put(key, inventory.extract(key, capacity, Actionable.SIMULATE));
+                }
+                if (available.getLong(key) >= exact.amount()) options.add(exact);
+                else understockedTemplates++;
+            } else for (int p = 0; p < declared.length; p++) {
                 var possible = declared[p];
                 if (p > 0 && possible.equals(declared[0])) continue;
                 for (var key : inventory.findFuzzyTemplates(possible.what())) {
@@ -193,6 +208,19 @@ public final class CraftingAssemblerSimulation {
         }
         // Only simultaneous input capacity matters to a grid choice. Larger stock counts may change between
         // crafts without changing this search. New variants, depleted inputs and missing-item mode remain in the key.
+        // Retain ordered alternatives and only the quantities this grid can spend. Rebuild after
+        // enumeration so a newly eligible variant changes the key. Never share across simulations.
+        if (pattern.getClass() == AECraftingPattern.class) {
+            var relevant = new AEKey2LongMap.OpenHashMap();
+            for (int i = 0; i < inputs.length; i++) {
+                for (var option : choices.get(i)) {
+                    var key = option.what();
+                    long cap = LongMath.saturatedMultiply(inputs[i].getMultiplier(), option.amount());
+                    relevant.put(key, Math.min(available.getLong(key), LongMath.saturatedAdd(relevant.getLong(key), cap)));
+                }
+            }
+            available = relevant;
+        }
         var selection = new Selection(choices, available, allowMissing, craftableInputs);
         var cachedSelection = selections.get(selection);
         if(cachedSelection!=null)Perf176.hit("cache",pattern);
@@ -623,7 +651,9 @@ public final class CraftingAssemblerSimulation {
                 selected[index].add(option.what(), count);
                 visitUnits(depth, index, units - 1, optionIndex, LongMath.saturatedAdd(missing, addedMissing));
                 selected[index].remove(option.what(), count);
-                taken.remove(option.what(), count);
+                if (selected[index].get(option.what()) == 0) selected[index].remove(option.what());
+                if (already == 0) taken.remove(option.what());
+                else taken.remove(option.what(), count);
                 uncraftable = previousUncraftable;
             }
         }

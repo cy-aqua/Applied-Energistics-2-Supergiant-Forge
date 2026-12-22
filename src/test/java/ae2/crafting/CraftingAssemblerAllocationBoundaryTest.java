@@ -49,6 +49,32 @@ class CraftingAssemblerAllocationBoundaryTest extends CraftingRecipeTestSupport 
     }
 
     @Test
+    void exactAndEnumeratedCandidatesAgreeAcrossReplenishmentAndNbtChanges() {
+        var f = new Fixture();
+        var a = CraftingRemainderFixtures.charge(3);
+        var b = CraftingRemainderFixtures.charge(4);
+        var rule = f.rule("exact_repeated", item(Items.CARROT), false, new Slot[]{exact(a), exact(a)},
+            grid -> at(grid, 0, b));
+        var fast = new CraftingAssemblerSimulation(rule.pattern, CraftingTestNetwork.world());
+        var slow = new CraftingAssemblerSimulation(rule.pattern, CraftingTestNetwork.world());
+        f.stock(b, 10);
+        for (int n : new int[]{0, 1, 2, 5, 1, 2}) {
+            f.net.stock.set(a, n);
+            for (boolean allow : new boolean[]{false, true}) {
+                var direct = fast.select(new NetworkCraftingSimulationState(f.net.stock), allow);
+                var scan = slow.select(new NetworkCraftingSimulationState(f.net.stock) {}, allow);
+                assertEquals(allow || n >= 2, direct != null);
+                assertEquals(scan == null, direct == null);
+                if (scan != null) {
+                    assertEquals(scan.inputs(), direct.inputs());
+                    materials(direct.consumed(), a, 2);
+                    materials(direct.returned(), b, 1);
+                }
+            }
+        }
+    }
+
+    @Test
     void recipeEvaluationIsSharedWithinOneCalculationButNotWithLaterCalculationsOrExecution() {
         var f = new Fixture();
         var returning = new AtomicBoolean(true);

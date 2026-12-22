@@ -364,6 +364,16 @@ public class AECraftingPattern implements IAssemblerPattern {
     }
 
     /**
+     * Returns the sole admissible template under isInputCandidate, or null if no such proof is available.
+     * This only constrains key equality. Recipe matches, output and remainders must still be evaluated.
+     */
+    public final @Nullable GenericStack exactCandidate(IInput input) {
+        if (getClass() != AECraftingPattern.class || canSubstitute || !(input instanceof Input own)
+            || own.possibleInputs.length != 1) return null;
+        return own.possibleInputs[0];
+    }
+
+    /**
      * Candidate filtering for joint allocation; a single replacement need not match against the encoded grid.
      */
     public boolean isInputCandidate(IInput input, AEKey key) {

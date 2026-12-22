@@ -1288,7 +1288,7 @@ final class CraftingCpuReplay {
     }
 
     private ICraftingInventory view(Task task) {
-        if (task.view == null) task.view = new ICraftingInventory() {
+        if (task.view == null) task.view = new CraftingAssemblerSimulation.IndexedInventory() {
             public void insert(AEKey key, long amount, Actionable mode) {
                 throw new UnsupportedOperationException();
             }
