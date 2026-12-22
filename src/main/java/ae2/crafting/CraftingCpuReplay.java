@@ -1580,7 +1580,7 @@ final class CraftingCpuReplay {
             this.pattern = pattern;
             this.singleStep = new CraftingDispatchOrder.Step(pattern, 1);
             this.inputs = pattern.getInputs();
-            this.demand = pattern instanceof AECraftingPattern nativePattern ? ExactDemand.capture(nativePattern) : null;
+            this.demand = !Perf176.skipPrecheck && pattern instanceof AECraftingPattern nativePattern ? ExactDemand.capture(nativePattern) : null;
             var outputs = pattern.getOutputs();
             if (outputs instanceof ObjectArrayList<?> list) {
                 this.outputs = list.elements();

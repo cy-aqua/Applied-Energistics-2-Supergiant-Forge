@@ -19,6 +19,7 @@ public final class Perf176 {
     static Future<ICraftingPlan> future;
     static long start;
     static volatile boolean active;
+    static volatile boolean baseline, skipPrecheck;
     static int tick;
     static KeyCounter stock, frozen, rich;
     static final Set<String> returns=new HashSet<>();
@@ -90,6 +91,8 @@ public final class Perf176 {
             if(!queue.isEmpty()){
                 request=queue.remove();
                 var fields=request.split(" ");
+                baseline=fields.length>4 && fields[4].equals("A");
+                skipPrecheck=baseline || fields.length>4 && fields[4].equals("B");
                 int id=Integer.parseInt(fields[0]);
                 var grid=grids.get(id);var node=grid.getPivot();
                 log("BEGIN\t"+request+"\t"+name(keys.get(id)));
@@ -134,6 +137,16 @@ public final class Perf176 {
         log("PLAN "+p.finalOutput()+" "+p.bytes()+" "+p.multiplePaths()+" "+p.intermediateFinalOutputAmount());
         dump("USED",p.usedItems());dump("MISSING",p.missingItems());dump("EMIT",p.emittedItems());
         p.patternTimes().forEach((k,n)->log("TASK "+n+" "+describe(k)+" -> "+k.getOutputs()));
+        if(p instanceof CraftingPlan plan){
+            if(plan.requiredItems()!=null)dump("REQUIRED",plan.requiredItems());
+            dump("RESERVE",plan.recursiveReserveTargets());
+            plan.inputAllocations().forEach((pat,bag)->dump("ALLOC "+pat.getPrimaryOutput().what().toTag(),bag));
+            plan.remainderAllocations().forEach((pat,bag)->dump("REMAINDER "+pat.getPrimaryOutput().what().toTag(),bag));
+            log("DISPATCH "+plan.dispatchOrder().size());
+        }
+        p.patternTimes().forEach((pat,n)->{
+            for(var o:pat.getOutputs())log("PRODUCE "+pat.getPrimaryOutput().what().toTag()+" "+n+" "+o.amount()+" "+o.what().toTag());
+        });
         returns.forEach(Perf176::log);
         log("RESULT\t"+request+"\t"+p.simulation()+"\t"+p.patternTimes().size()+"\t"+p.missingItems().size());
         var out=new StringBuilder();

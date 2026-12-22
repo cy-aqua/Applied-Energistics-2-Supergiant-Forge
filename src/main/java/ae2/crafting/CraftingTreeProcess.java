@@ -682,8 +682,10 @@ public class CraftingTreeProcess {
                 var keys = acquisitionOrder(selected.consumed());
                 acquireInputs(step, keys, selected, null, requested - done, false);
                 var result = this.assemblerSimulation.select(step, false);
-                if (result == null && acquireInputs(step, keys, selected, null, requested - done, true))
+                if (result == null && acquireInputs(step, keys, selected, null, requested - done, true)) {
+                    Perf176.hit("retry", details);
                     result = this.assemblerSimulation.select(step, false);
+                }
                 if (result == null) throw this.assemblerSimulation.selectionFailure(this.parent.getWhat(),
                     requested - done, "select-after-acquiring-inputs");
                 var batch = CraftingAssemblerBatch.plan(this.assemblerSimulation, result, step, requested - done);

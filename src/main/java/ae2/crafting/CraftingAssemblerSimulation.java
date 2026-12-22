@@ -151,7 +151,7 @@ public final class CraftingAssemblerSimulation {
             var declared = input.possibleInputs();
             var exact = pattern instanceof AECraftingPattern nativePattern
                 ? nativePattern.exactCandidate(input) : null;
-            if (exact != null && (inventory instanceof IndexedInventory
+            if (!Perf176.baseline && exact != null && (inventory instanceof IndexedInventory
                 || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class)) {
                 var key = exact.what();
                 if (!available.containsKey(key)) {
@@ -210,7 +210,7 @@ public final class CraftingAssemblerSimulation {
         // crafts without changing this search. New variants, depleted inputs and missing-item mode remain in the key.
         // Retain ordered alternatives and only the quantities this grid can spend. Rebuild after
         // enumeration so a newly eligible variant changes the key. Never share across simulations.
-        if (pattern.getClass() == AECraftingPattern.class) {
+        if (!Perf176.baseline && pattern.getClass() == AECraftingPattern.class) {
             var relevant = new AEKey2LongMap.OpenHashMap();
             for (int i = 0; i < inputs.length; i++) {
                 for (var option : choices.get(i)) {
@@ -651,8 +651,8 @@ public final class CraftingAssemblerSimulation {
                 selected[index].add(option.what(), count);
                 visitUnits(depth, index, units - 1, optionIndex, LongMath.saturatedAdd(missing, addedMissing));
                 selected[index].remove(option.what(), count);
-                if (selected[index].get(option.what()) == 0) selected[index].remove(option.what());
-                if (already == 0) taken.remove(option.what());
+                if (!Perf176.baseline && selected[index].get(option.what()) == 0) selected[index].remove(option.what());
+                if (!Perf176.baseline && already == 0) taken.remove(option.what());
                 else taken.remove(option.what(), count);
                 uncraftable = previousUncraftable;
             }
