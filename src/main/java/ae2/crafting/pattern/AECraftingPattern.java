@@ -523,27 +523,49 @@ public class AECraftingPattern implements IAssemblerPattern {
         boolean standard = STANDARD_INGREDIENT_MATCHING.get(type);
         if (!standard) return true;
         var ingredients = recipe.getIngredients();
-        if (recipe instanceof IShapedRecipe shaped
-            && input instanceof Input own
-            && shaped.getRecipeWidth() == this.sparseWidth && shaped.getRecipeHeight() == this.sparseHeight) {
+        if (recipe instanceof IShapedRecipe shaped && input instanceof Input own) {
             int width = shaped.getRecipeWidth();
-            int slotX = own.slot % CRAFTING_GRID_DIMENSION - this.sparseLeftOffset;
-            int slotY = own.slot / CRAFTING_GRID_DIMENSION - this.sparseTopOffset;
-            if (slotX >= 0 && slotX < width && slotY >= 0 && slotY < this.sparseHeight) {
-                int directIdx = slotY * width + slotX;
-                if (directIdx < ingredients.size()) {
-                    var direct = ingredients.get(directIdx);
-                    if (direct != Ingredient.EMPTY && item.matches(direct)) return true;
-                }
-                int mirroredX = width - 1 - slotX;
-                if (mirroredX != slotX) {
-                    int mirroredIdx = slotY * width + mirroredX;
-                    if (mirroredIdx < ingredients.size()) {
-                        var mirrored = ingredients.get(mirroredIdx);
-                        if (mirrored != Ingredient.EMPTY && item.matches(mirrored)) return true;
+            int height = shaped.getRecipeHeight();
+            if (width == CRAFTING_GRID_DIMENSION && height == CRAFTING_GRID_DIMENSION) {
+                // Full 3x3 shaped recipe (even with empty rows/cols such as 3x2 GT hulls) has only one placement (0, 0).
+                for (int s = 0; s < CRAFTING_GRID_SLOTS; s++) {
+                    int idx = this.sparseToCompressed[s];
+                    if (idx < 0 || this.inputs[idx] != own) continue;
+                    if (s < ingredients.size()) {
+                        var direct = ingredients.get(s);
+                        if (direct != Ingredient.EMPTY && item.matches(direct)) return true;
+                    }
+                    int col = s % CRAFTING_GRID_DIMENSION;
+                    int mirroredCol = CRAFTING_GRID_DIMENSION - 1 - col;
+                    if (mirroredCol != col) {
+                        int mirroredIdx = (s / CRAFTING_GRID_DIMENSION) * CRAFTING_GRID_DIMENSION + mirroredCol;
+                        if (mirroredIdx < ingredients.size()) {
+                            var mirrored = ingredients.get(mirroredIdx);
+                            if (mirrored != Ingredient.EMPTY && item.matches(mirrored)) return true;
+                        }
                     }
                 }
                 return false;
+            }
+            if (width == this.sparseWidth && height == this.sparseHeight) {
+                int slotX = own.slot % CRAFTING_GRID_DIMENSION - this.sparseLeftOffset;
+                int slotY = own.slot / CRAFTING_GRID_DIMENSION - this.sparseTopOffset;
+                if (slotX >= 0 && slotX < width && slotY >= 0 && slotY < this.sparseHeight) {
+                    int directIdx = slotY * width + slotX;
+                    if (directIdx < ingredients.size()) {
+                        var direct = ingredients.get(directIdx);
+                        if (direct != Ingredient.EMPTY && item.matches(direct)) return true;
+                    }
+                    int mirroredX = width - 1 - slotX;
+                    if (mirroredX != slotX) {
+                        int mirroredIdx = slotY * width + mirroredX;
+                        if (mirroredIdx < ingredients.size()) {
+                            var mirrored = ingredients.get(mirroredIdx);
+                            if (mirrored != Ingredient.EMPTY && item.matches(mirrored)) return true;
+                        }
+                    }
+                    return false;
+                }
             }
         }
         for (int i = 0, size = ingredients.size(); i < size; i++) {

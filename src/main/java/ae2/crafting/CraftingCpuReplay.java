@@ -105,7 +105,9 @@ final class CraftingCpuReplay {
     private Object2ObjectMap<ObjectOpenHashSet<IPatternDetails>, WindowGroup> windowComponents = new Object2ObjectOpenHashMap<>();
     private @Nullable ObjectOpenHashSet<AEKey> contestedKeys;
     private @Nullable ObjectOpenHashSet<AEKey> substitutedKeys;
+    private @Nullable ObjectOpenHashSet<AEKey> nonPrimarySubstitutedKeys;
     private @Nullable ObjectOpenHashSet<Object> contestedFuzzyGroups;
+    private @Nullable Object2IntOpenHashMap<AEKey> consumerCounts;
     private @Nullable ObjectOpenHashSet<AEKey> producedKeys;
     private @Nullable ObjectOpenHashSet<AEKey> dynamicConsumedKeys;
     private @Nullable Object2ObjectOpenHashMap<AEKey, ObjectArrayList<Task>> cyclicConsumersByKey;
@@ -1825,16 +1827,38 @@ final class CraftingCpuReplay {
                 }
                 if (isSub && !(task.pattern instanceof IAssemblerPattern)) {
                     if (this.substitutedKeys == null) this.substitutedKeys = new ObjectOpenHashSet<>();
-                    this.substitutedKeys.addAll(taskKeys);
+                    if (this.substitutingConsumersByKey == null) this.substitutingConsumersByKey = new Object2ObjectOpenHashMap<>();
+                    if (this.substitutingConsumerCounts == null) this.substitutingConsumerCounts = new Object2IntOpenHashMap<>();
+                    for (var input : task.inputs) {
+                        var opts = candidates(input);
+                        if (opts.size() <= 1 && input.possibleInputs().length <= 1) continue;
+                        var primary = input.possibleInputs().length > 0 ? input.possibleInputs()[0].what() : null;
+                        for (int j = 0, m = opts.size(); j < m; j++) {
+                            var k = opts.get(j).what();
+                            this.substitutedKeys.add(k);
+                            this.substitutingConsumersByKey.computeIfAbsent(k, ignored -> new ObjectArrayList<>(2)).add(task);
+                            this.substitutingConsumerCounts.addTo(k, 1);
+                            if (primary != null && !k.equals(primary)) {
+                                if (this.nonPrimarySubstitutedKeys == null) this.nonPrimarySubstitutedKeys = new ObjectOpenHashSet<>();
+                                this.nonPrimarySubstitutedKeys.add(k);
+                            }
+                        }
+                    }
                 }
                 if (isSub && task.pattern instanceof IAssemblerPattern) {
-                    if (this.substitutedKeys == null) this.substitutedKeys = new ObjectOpenHashSet<>();
-                    this.substitutedKeys.addAll(taskKeys);
                     if (task.pattern.getClass() == AECraftingPattern.class) {
                         if (nativeSubTasks == null) nativeSubTasks = new ObjectArrayList<>(2);
                         nativeSubTasks.add(task);
                     } else {
+                        if (this.substitutedKeys == null) this.substitutedKeys = new ObjectOpenHashSet<>();
+                        if (this.substitutingConsumersByKey == null) this.substitutingConsumersByKey = new Object2ObjectOpenHashMap<>();
+                        if (this.substitutingConsumerCounts == null) this.substitutingConsumerCounts = new Object2IntOpenHashMap<>();
                         if (this.contestedFuzzyGroups == null) this.contestedFuzzyGroups = new ObjectOpenHashSet<>();
+                        for (var key : taskKeys) {
+                            this.substitutedKeys.add(key);
+                            this.substitutingConsumersByKey.computeIfAbsent(key, ignored -> new ObjectArrayList<>(2)).add(task);
+                            this.substitutingConsumerCounts.addTo(key, 1);
+                        }
                         for (var input : task.inputs) {
                             for (var possible : input.possibleInputs()) {
                                 this.contestedFuzzyGroups.add(possible.what().getPrimaryKey());
@@ -1853,14 +1877,6 @@ final class CraftingCpuReplay {
                     this.cyclicConsumersByKey.computeIfAbsent(key, ignored -> new ObjectArrayList<>(2)).add(task);
                 }
             }
-            if (isSub) {
-                if (this.substitutingConsumersByKey == null) this.substitutingConsumersByKey = new Object2ObjectOpenHashMap<>();
-                if (this.substitutingConsumerCounts == null) this.substitutingConsumerCounts = new Object2IntOpenHashMap<>();
-                for (var key : taskKeys) {
-                    this.substitutingConsumersByKey.computeIfAbsent(key, ignored -> new ObjectArrayList<>(2)).add(task);
-                    this.substitutingConsumerCounts.addTo(key, 1);
-                }
-            }
             if (task.pattern instanceof IAssemblerPattern
                 && (task.pattern.getClass() != AECraftingPattern.class
                     || !((AECraftingPattern) task.pattern).hasStandardIngredientMatching()
@@ -1872,6 +1888,7 @@ final class CraftingCpuReplay {
                 consumerCounts.addTo(key, 1);
             }
         }
+        this.consumerCounts = consumerCounts;
         this.hasAnySubstituting = hasAnySubstituting;
 
         var exactTotals = new AEKey2LongMap.OpenHashMap();
@@ -1900,56 +1917,72 @@ final class CraftingCpuReplay {
                     this.contestedKeys.add(e.getKey());
                 }
             }
-            if (nativeSubTasks != null && batchableConsumedKeys != null && !batchableConsumedKeys.isEmpty()) {
-                var byGroup = new Object2ObjectOpenHashMap<Object, ObjectArrayList<AEKey>>();
-                for (var k : batchableConsumedKeys) {
-                    if (this.substitutedKeys != null && this.substitutedKeys.contains(k)) continue;
-                    byGroup.computeIfAbsent(k.getPrimaryKey(), ignored -> new ObjectArrayList<>(2)).add(k);
-                }
-                if (!byGroup.isEmpty()) {
-                    final var subTasks = nativeSubTasks;
-                    final var candidateByGroup = byGroup;
-                    Supplier<ObjectOpenHashSet<AEKey>> probe = () -> {
-                        ObjectOpenHashSet<AEKey> matched = null;
-                        for (int t = 0, tSize = subTasks.size(); t < tSize; t++) {
-                            var nativePattern = (AECraftingPattern) subTasks.get(t).pattern;
-                            for (var input : nativePattern.getInputs()) {
-                                if (nativePattern.exactCandidate(input) != null) continue;
-                                var checkedGroups = new ObjectOpenHashSet<Object>(2);
-                                for (var possible : input.possibleInputs()) {
-                                    var g = possible.what().getPrimaryKey();
-                                    if (!checkedGroups.add(g)) continue;
-                                    var list = candidateByGroup.get(g);
-                                    if (list == null) continue;
-                                    for (int k = 0, kSize = list.size(); k < kSize; k++) {
-                                        var candidateKey = list.get(k);
-                                        if (nativePattern.isInputCandidate(input, candidateKey)) {
-                                            if (matched == null) matched = new ObjectOpenHashSet<>();
-                                            matched.add(candidateKey);
-                                        }
+            if (nativeSubTasks != null) {
+                // Single batched main-thread probe: identify ONLY slots of native AECraftingPatterns that
+                // genuinely have >= 2 reachable valid candidates in keysByGroup. Slots with only 1 reachable
+                // candidate cannot substitute and must not falsely block upstream/sibling batching.
+                final var subTasks = nativeSubTasks;
+                Supplier<ObjectArrayList<NativeSubSlotMatch>> probe = () -> {
+                    ObjectArrayList<NativeSubSlotMatch> matches = null;
+                    for (int t = 0, tSize = subTasks.size(); t < tSize; t++) {
+                        var subTask = subTasks.get(t);
+                        var nativePattern = (AECraftingPattern) subTask.pattern;
+                        for (var input : nativePattern.getInputs()) {
+                            if (nativePattern.exactCandidate(input) != null) continue;
+                            var possible = input.possibleInputs();
+                            if (possible.length == 0) continue;
+                            var primary = possible[0].what();
+                            var valid = new ObjectOpenHashSet<AEKey>(4);
+                            var checkedGroups = new ObjectOpenHashSet<Object>(2);
+                            for (var p : possible) {
+                                var g = p.what().getPrimaryKey();
+                                if (!checkedGroups.add(g)) continue;
+                                var list = this.keysByGroup.get(g);
+                                if (list == null) continue;
+                                for (int k = 0, kSize = list.size(); k < kSize; k++) {
+                                    var candidateKey = list.get(k);
+                                    if (nativePattern.isInputCandidate(input, candidateKey)) {
+                                        valid.add(candidateKey);
                                     }
                                 }
                             }
+                            if (valid.size() > 1) {
+                                if (matches == null) matches = new ObjectArrayList<>(4);
+                                matches.add(new NativeSubSlotMatch(subTask, primary, valid));
+                            }
                         }
-                        return matched;
-                    };
-                    var extraContested = CraftingCalculation.isCalculationThread()
-                        ? CraftingCalculation.runOnMainThread(probe)
-                        : probe.get();
-                    if (extraContested != null && !extraContested.isEmpty()) {
-                        if (this.contestedKeys == null) this.contestedKeys = new ObjectOpenHashSet<>();
-                        this.contestedKeys.addAll(extraContested);
-                        if (this.substitutedKeys == null) this.substitutedKeys = new ObjectOpenHashSet<>();
-                        this.substitutedKeys.addAll(extraContested);
-                        if (this.substitutingConsumerCounts == null) this.substitutingConsumerCounts = new Object2IntOpenHashMap<>();
-                        for (var ek : extraContested) {
-                            this.substitutingConsumerCounts.addTo(ek, 2);
+                    }
+                    return matches;
+                };
+                var matches = CraftingCalculation.isCalculationThread()
+                    ? CraftingCalculation.runOnMainThread(probe)
+                    : probe.get();
+                if (matches != null && !matches.isEmpty()) {
+                    if (this.substitutedKeys == null) this.substitutedKeys = new ObjectOpenHashSet<>();
+                    if (this.substitutingConsumersByKey == null) this.substitutingConsumersByKey = new Object2ObjectOpenHashMap<>();
+                    if (this.substitutingConsumerCounts == null) this.substitutingConsumerCounts = new Object2IntOpenHashMap<>();
+                    for (int i = 0, n = matches.size(); i < n; i++) {
+                        var m = matches.get(i);
+                        for (var k : m.validKeys()) {
+                            this.substitutedKeys.add(k);
+                            var list = this.substitutingConsumersByKey.computeIfAbsent(k, ignored -> new ObjectArrayList<>(2));
+                            if (!list.contains(m.task())) {
+                                list.add(m.task());
+                                this.substitutingConsumerCounts.addTo(k, 1);
+                            }
+                            if (!k.equals(m.primary())) {
+                                if (this.nonPrimarySubstitutedKeys == null) this.nonPrimarySubstitutedKeys = new ObjectOpenHashSet<>();
+                                this.nonPrimarySubstitutedKeys.add(k);
+                            }
                         }
                     }
                 }
             }
         }
         initUpstreamOfSubAndZeroNetPairs();
+    }
+
+    private record NativeSubSlotMatch(Task task, AEKey primary, ObjectOpenHashSet<AEKey> validKeys) {
     }
 
     private void initUpstreamOfSubAndZeroNetPairs() {
@@ -2128,6 +2161,7 @@ final class CraftingCpuReplay {
     }
 
     private boolean isKeyUncontested(Task task, AEKey key) {
+        if (this.hasAnySubstituting && this.keysByGroupVersion != this.initialKeysByGroupVersion) return false;
         if (reserved(task, key) > 0L) return false;
         if (hasActiveCyclicConsumer(key, task)) return false;
         if (this.dynamicConsumedKeys != null && this.dynamicConsumedKeys.contains(key)) return false;
@@ -2150,8 +2184,13 @@ final class CraftingCpuReplay {
     }
 
     private boolean isOutputUncontestedForSubstitution(AEKey key) {
-        if (hasActiveSubstitutingConsumer(key, null)) return false;
-        return this.contestedFuzzyGroups == null || !this.contestedFuzzyGroups.contains(key.getPrimaryKey());
+        if (this.hasAnySubstituting && this.keysByGroupVersion != this.initialKeysByGroupVersion) return false;
+        if (this.contestedFuzzyGroups != null && this.contestedFuzzyGroups.contains(key.getPrimaryKey())) return false;
+        if (!hasActiveSubstitutingConsumer(key, null)) return true;
+        // A primary candidate whose sole consumer in the plan is a single substituting task can safely be
+        // batched ahead: no other consumer can be starved, and producing the #1 preferred candidate preserves priority.
+        return (this.nonPrimarySubstitutedKeys == null || !this.nonPrimarySubstitutedKeys.contains(key))
+            && this.consumerCounts != null && this.consumerCounts.getInt(key) == 1;
     }
 
     /**
