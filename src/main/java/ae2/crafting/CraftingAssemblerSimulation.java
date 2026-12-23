@@ -504,27 +504,35 @@ public final class CraftingAssemblerSimulation {
 
     @Nullable Result select(ICraftingInventory inventory, boolean allowMissing,
                             @Nullable List<GenericStack> craftableInputs) {
-        if (CraftingCalculation.isCalculationThread()) {
-            // Even reading a third-party input descriptor may execute world-dependent code.
-            if (pattern.getClass() == AECraftingPattern.class && (inventory instanceof IndexedInventory
-                || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class)) {
-                var probe = trySelectCached(inventory, allowMissing, craftableInputs);
-                if (probe != CACHE_MISS) {
-                    if (probe instanceof Result result) return result;
-                    if (probe instanceof SelectionFailure failure) {
-                        lastFailure = failure;
+        var prof = CraftingReplayProfile.current();
+        long selectStart = prof != null ? System.nanoTime() : 0L;
+        if (prof != null) prof.assemblerSelectCalls.incrementAndGet();
+        try {
+            if (CraftingCalculation.isCalculationThread()) {
+                // Even reading a third-party input descriptor may execute world-dependent code.
+                if (pattern.getClass() == AECraftingPattern.class && (inventory instanceof IndexedInventory
+                    || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class)) {
+                    var probe = trySelectCached(inventory, allowMissing, craftableInputs);
+                    if (probe != CACHE_MISS) {
+                        if (prof != null) prof.assemblerCacheHits.incrementAndGet();
+                        if (probe instanceof Result result) return result;
+                        if (probe instanceof SelectionFailure failure) {
+                            lastFailure = failure;
+                            return null;
+                        }
                         return null;
                     }
-                    return null;
                 }
+                var calc = this.ownerCalculation;
+                if (calc != null) {
+                    return selectAcrossPlanningSlices(calc, inventory, allowMissing, craftableInputs);
+                }
+                return CraftingCalculation.runOnMainThread(() -> selectOnMainThread(inventory, allowMissing, craftableInputs));
             }
-            var calc = this.ownerCalculation;
-            if (calc != null) {
-                return selectAcrossPlanningSlices(calc, inventory, allowMissing, craftableInputs);
-            }
-            return CraftingCalculation.runOnMainThread(() -> selectOnMainThread(inventory, allowMissing, craftableInputs));
+            return selectOnMainThread(inventory, allowMissing, craftableInputs);
+        } finally {
+            if (prof != null) prof.selectNanos.addAndGet(System.nanoTime() - selectStart);
         }
-        return selectOnMainThread(inventory, allowMissing, craftableInputs);
     }
 
     private @Nullable Result selectAcrossPlanningSlices(CraftingCalculation calc, ICraftingInventory inventory,

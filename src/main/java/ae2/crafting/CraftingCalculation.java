@@ -1726,6 +1726,8 @@ public class CraftingCalculation {
     }
 
     private CraftingPlan repairPlan(CraftingPlan plan) throws InterruptedException {
+        var prof = CraftingReplayProfile.current();
+        if (prof != null) prof.repairPlanCalls.incrementAndGet();
         KeyCounter used = null;
         KeyCounter missing = null;
         for (var entry : plan.usedItems()) {
@@ -2263,6 +2265,17 @@ public class CraftingCalculation {
     }
 
     private <T> T handOff(Supplier<T> action) {
+        var prof = CraftingReplayProfile.current();
+        long handoffStart = prof != null ? System.nanoTime() : 0L;
+        if (prof != null) prof.mainThreadHandoffs.incrementAndGet();
+        try {
+            return handOffInner(action);
+        } finally {
+            if (prof != null) prof.handoffNanos.addAndGet(System.nanoTime() - handoffStart);
+        }
+    }
+
+    private <T> T handOffInner(Supplier<T> action) {
         try {
             this.incTime = Integer.MAX_VALUE;
             handlePausing();
@@ -2528,6 +2541,8 @@ public class CraftingCalculation {
         @Nullable
         CraftingPlan attempt(Object2ObjectMap<AEKey, IPatternDetails> choices) throws InterruptedException {
             if (!tried.add(choices)) return null;
+            var prof = CraftingReplayProfile.current();
+            if (prof != null) prof.tryAlternativesAttempts.incrementAndGet();
             if (graph == bestGraph) bestState = createCalculationMarker();
             resetAttemptState();
             tree = null;

@@ -305,6 +305,18 @@ final class CraftingCpuReplay {
      * @return whether the CPU runs every craft of the plan and ends up with the requested output
      */
     static boolean runs(ICraftingPlan plan, CraftingCalculation calculation) throws InterruptedException {
+        var prof = CraftingReplayProfile.current();
+        long start = prof != null ? System.nanoTime() : 0L;
+        if (prof != null) prof.replayRunsCalls.incrementAndGet();
+        try {
+            return runsInternal(plan, calculation, prof);
+        } finally {
+            if (prof != null) prof.replayNanos.addAndGet(System.nanoTime() - start);
+        }
+    }
+
+    private static boolean runsInternal(ICraftingPlan plan, CraftingCalculation calculation,
+                                        @Nullable CraftingReplayProfile.Session prof) throws InterruptedException {
         calculation.handlePausing();
         var deficits = materialDeficits(plan);
         if (deficits != null && !deficits.isEmpty()) return false;
@@ -314,6 +326,7 @@ final class CraftingCpuReplay {
         if (cache != null && plan instanceof CraftingPlan concrete && cache.apply(concrete, calculation)) return true;
         var replay = new CraftingCpuReplay(calculation, plan, KeyCounter.checked());
         if (replay.orderFree()) {
+            if (prof != null) prof.replayOrderFreeHits.incrementAndGet();
             if (!replay.balances(plan)) return false;
             replay.recordAllocations(plan);
             return true;
@@ -527,6 +540,8 @@ final class CraftingCpuReplay {
             var candidate = new CraftingCpuReplay(calculation, plan, extra);
             try {
                 if (candidate.runComponents(concrete)) {
+                    var prof = CraftingReplayProfile.current();
+                    if (prof != null) prof.replayComponentFastHits.incrementAndGet();
                     candidate.completed = true;
                     return candidate;
                 }
@@ -1505,7 +1520,9 @@ final class CraftingCpuReplay {
         var previousDelta = new AEKey2LongMap.CheckedOpenHashMap(this.tasks.size());
         var idle = new ObjectArrayList<Task>();
         var deferredSubstituting = this.useHeuristicProtection ? new ObjectArrayList<Task>() : null;
+        var prof = CraftingReplayProfile.current();
         for (int pass = 0; pass < this.maximumPasses; pass++) {
+            if (prof != null) prof.replayPasses.incrementAndGet();
             if (this.recordDispatchOrder || captureWindow) this.passOrder = new ObjectArrayList<>();
             crafted.clear();
             idle.clear();
@@ -1520,6 +1537,7 @@ final class CraftingCpuReplay {
                 this.calculation.handlePausing();
                 var task = ((Task) this.taskElements[taskIndex]);
                 if (task.remaining <= 0) continue;
+                if (prof != null) prof.replayTaskVisits.incrementAndGet();
                 var taken = takeOnce(task, this.useHeuristicProtection);
                 if (taken == null) {
                     if (deferredSubstituting != null && task.substituting
