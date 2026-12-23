@@ -1,6 +1,7 @@
 package ae2.crafting.execution;
 
 import ae2.api.config.Actionable;
+import ae2.api.crafting.IAssemblerPattern;
 import ae2.api.crafting.IPatternDetails;
 import ae2.api.networking.crafting.CraftingJobOptions;
 import ae2.api.networking.crafting.ICraftingProvider;
@@ -12,6 +13,7 @@ import ae2.api.stacks.KeyCounter;
 import ae2.core.AEConfig;
 import ae2.crafting.AllocationPlan;
 import ae2.crafting.CraftingAttemptMetrics;
+import ae2.crafting.CraftingDispatchOrder;
 import ae2.crafting.CraftingLink;
 import ae2.crafting.CraftingPlan;
 import ae2.crafting.PlanVersionToken;
@@ -20,6 +22,7 @@ import ae2.me.cluster.implementations.CraftingCPUCluster;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
+import net.minecraft.inventory.InventoryCrafting;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.math.BlockPos;
@@ -31,6 +34,8 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
@@ -70,11 +75,12 @@ class UnifiedPlanDispatchTest {
         return AEItemKey.of(stack);
     }
 
-    private static IPatternDetails twoOptionPattern(AEItemKey def, AEKey opt0, AEKey opt1, AEKey out) {
+    private static IPatternDetails pattern(AEItemKey def, AEKey out, AEKey... options) {
         var input = new IPatternDetails.IInput() {
-            private final GenericStack[] opts = new GenericStack[]{
-                new GenericStack(opt0, 1L), new GenericStack(opt1, 1L)
-            };
+            private final GenericStack[] opts = new GenericStack[options.length];
+            {
+                for (int i = 0; i < options.length; i++) opts[i] = new GenericStack(options[i], 1L);
+            }
 
             @Override
             public GenericStack[] possibleInputs() {
@@ -88,7 +94,8 @@ class UnifiedPlanDispatchTest {
 
             @Override
             public boolean isValid(AEKey candidate, World level) {
-                return candidate.equals(opt0) || candidate.equals(opt1);
+                for (var option : options) if (candidate.equals(option)) return true;
+                return false;
             }
 
             @Override
@@ -116,12 +123,90 @@ class UnifiedPlanDispatchTest {
         };
     }
 
+    private enum DispatchMode { DIRECT, ORDERED, UNORDERED, SPLIT }
+
+    @ParameterizedTest
+    @EnumSource(DispatchMode.class)
+    void acyclicAssemblerLeavesExactInputForProcessing(DispatchMode mode) throws Exception {
+        var exact = taggedPaper("exact");
+        var alternate = taggedPaper("alternate");
+        var out = AEItemKey.of(Items.COMPASS);
+        var recipe = pattern(taggedPaper("assembler"), out, exact, alternate);
+        var assembler = new IAssemblerPattern() {
+            public AEItemKey getDefinition() { return recipe.getDefinition(); }
+            public IInput[] getInputs() { return recipe.getInputs(); }
+            public List<GenericStack> getOutputs() { return recipe.getOutputs(); }
+            public boolean canSubstitute() { return true; }
+            public boolean canSubstituteFluids() { return false; }
+            public boolean isSlotEnabled(int slot) { return slot == 0; }
+            public boolean isItemValid(int slot, AEItemKey key, World world) {
+                return slot == 0 && getInputs()[0].isValid(key, world);
+            }
+            public void fillCraftingGrid(KeyCounter[] table, CraftingGridAccessor grid) {
+                grid.set(0, table[0].getFirstKey(AEItemKey.class).toStack());
+            }
+            public ItemStack assemble(InventoryCrafting grid, World world) { return out.toStack(); }
+        };
+        var processing = pattern(taggedPaper("processing"), AEItemKey.of(Items.CLOCK), exact);
+        var times = new Object2LongOpenHashMap<IPatternDetails>();
+        times.put(assembler, 1L);
+        times.put(processing, 1L);
+        var plan = new CraftingPlan(new GenericStack(out, 1L), 64L, false, false,
+            KeyCounter.checked(), KeyCounter.checked(), KeyCounter.checked(), 0L, times, null, List.of(), null,
+            new CraftingAttemptMetrics(), null);
+        if (mode != DispatchMode.DIRECT) {
+            var first = new CraftingDispatchOrder.Step(assembler, 1);
+            var second = new CraftingDispatchOrder.Step(processing, 1);
+            var batches = mode == DispatchMode.SPLIT
+                ? List.of(new CraftingDispatchOrder.Batch(List.of(first), 1, true),
+                    new CraftingDispatchOrder.Batch(List.of(second), 1, false))
+                : List.of(new CraftingDispatchOrder.Batch(List.of(first, second), 1, mode == DispatchMode.ORDERED));
+            var record = CraftingPlan.class.getDeclaredMethod("recordDispatchOrder", List.class);
+            record.setAccessible(true);
+            record.invoke(plan, batches);
+        }
+        // Even a stale allocation preferring the exact key must respect live reservations.
+        setAllocationPlan(plan, AllocationPlan.builder(PlanVersionToken.EMPTY)
+            .addStep(new AllocationPlan.BoundStep(assembler, 1L, List.of(List.of(new GenericStack(exact, 1))),
+                KeyCounter.checked(), KeyCounter.checked(), KeyCounter.checked(),
+                AllocationPlan.RegionKind.SUBSTITUTION_SHARED)).build());
+        var cluster = new CraftingCPUCluster(BlockPos.ORIGIN, BlockPos.ORIGIN);
+        var logic = cluster.craftingLogic;
+        var link = new CraftingLink(CraftingCpuHelper.generateLinkData(UUID.randomUUID(), true, false), cluster);
+        setJob(logic, new ExecutingCraftingJob(plan, k -> {}, link, null, new KeyCounter(), CraftingJobOptions.DEFAULT));
+        logic.getInventory().insert(exact, 1, Actionable.MODULATE);
+        logic.getInventory().insert(alternate, 1, Actionable.MODULATE);
+        var energy = (IEnergyService) Proxy.newProxyInstance(
+            IEnergyService.class.getClassLoader(), new Class<?>[]{IEnergyService.class},
+            (p, m, args) -> "extractAEPower".equals(m.getName()) ? args[0] : null);
+        var provider = new ICraftingProvider() {
+            public List<IPatternDetails> getAvailablePatterns() { return List.of(assembler, processing); }
+            public boolean isBusy() { return false; }
+            public boolean pushPattern(IPatternDetails p, KeyCounter[] inputs, int mult) {
+                assertEquals(1L, inputs[0].get(p == assembler ? alternate : exact));
+                return true;
+            }
+        };
+        CraftingCpuLogic.setDispatchTimeBudgetNanosForTest(0);
+        try {
+            assertEquals(1, logic.executeCraftingWithProviderLookup(1, energy, null,
+                p -> p == assembler ? List.of(provider) : List.of()));
+            assertEquals(1L, logic.getStored(exact));
+            assertEquals(0L, logic.getStored(alternate));
+            assertEquals(1, logic.executeCraftingWithProviderLookup(1, energy, null,
+                p -> p == processing ? List.of(provider) : List.of()));
+            assertEquals(0L, logic.getStored(exact));
+        } finally {
+            CraftingCpuLogic.setDispatchTimeBudgetNanosForTest(-1);
+        }
+    }
+
     @Test
     void dispatchHonorsAllocationPlanBindingFallsBackOnDriftAndConservesOnRejectionAndException() {
         var circuit629 = taggedPaper("disp_629");
         var circuit630 = taggedPaper("disp_630");
         var out = AEItemKey.of(Items.COMPASS);
-        var pattern = twoOptionPattern(taggedPaper("disp_def"), circuit629, circuit630, out);
+        var pattern = pattern(taggedPaper("disp_def"), out, circuit629, circuit630);
 
         var alloc = AllocationPlan.builder(PlanVersionToken.EMPTY)
             .addStep(new AllocationPlan.BoundStep(
