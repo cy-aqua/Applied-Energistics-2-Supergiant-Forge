@@ -165,7 +165,7 @@ class CraftingWallBudgetAndStageLogTest extends CraftingRecipeTestSupport {
                     }
 
                     @Override
-                    public boolean isItemValid(int slot, AEKey key, World world) {
+                    public boolean isItemValid(int slot, AEItemKey key, World world) {
                         return slot == 0;
                     }
 
