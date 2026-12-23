@@ -38,9 +38,7 @@ import ae2.util.EmptyArrays;
 import net.minecraftforge.common.config.Config;
 import net.minecraftforge.common.config.ConfigManager;
 import net.minecraftforge.fml.client.event.ConfigChangedEvent;
-import net.minecraftforge.fml.common.FMLCommonHandler;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
-import net.minecraftforge.fml.relauncher.Side;
 
 import java.util.Arrays;
 import java.util.List;
@@ -274,13 +272,10 @@ public class AEConfig {
     }
 
     /**
-     * Like {@code MaxCraftingSteps} of other AE2 versions, only a dedicated server limits a calculation: in singleplayer
-     * it only holds up its own player.
+     * Maximum time budget for a single crafting calculation in a logical server session (both singleplayer integrated
+     * server and dedicated server). {@code 0} disables the limit.
      */
     public long getCraftingCalculationLimitNanos() {
-        if (FMLCommonHandler.instance().getSide() != Side.SERVER) {
-            return 0;
-        }
         return TimeUnit.SECONDS.toNanos(Math.max(0, CRAFTING.craftingCalculationLimitSeconds));
     }
 
@@ -892,8 +887,8 @@ public class AEConfig {
         public int craftingCalculationFallbackSeconds = 5;
 
         @Config.Name("craftingCalculationLimitSeconds")
-        @Config.Comment({"Seconds of calculation time one crafting calculation may take on a dedicated server before ",
-            "it fails. 0 disables the limit."})
+        @Config.Comment({"Seconds of calculation time one crafting calculation may take on a server (including singleplayer ",
+            "integrated server) before it fails. 0 disables the limit."})
         @Config.RangeInt(min = 0)
         public int craftingCalculationLimitSeconds = 30;
     }

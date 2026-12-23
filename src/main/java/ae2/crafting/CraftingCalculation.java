@@ -100,10 +100,13 @@ import java.util.RandomAccess;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 public class CraftingCalculation {
     private static final ThreadLocal<CraftingCalculation> ACTIVE_CALCULATION = new ThreadLocal<>();
+    private static final AtomicLong NEXT_CALCULATION_ID = new AtomicLong();
+    private static final int STAGE_LOG_TEXT_LIMIT = 128;
     private static final int MAX_LOCAL_REPLANS = 1_000_000;
     private static final int MAX_GRAPH_REPLANS = 256;
     private static final int ALTERNATIVE_ROUNDS = 4;
@@ -161,6 +164,9 @@ public class CraftingCalculation {
     private final long requestedAmount;
     private final CalculationStrategy strategy;
     private final long craftingSessionEpoch;
+    private final long calculationId;
+    private final long createdNanos;
+    private final boolean stageLogEnabled;
     private final List<CraftAttempt> attempts = AELog.isCraftingLogEnabled() ? new ObjectArrayList<>() : null;
     private final Map<IAssemblerPattern, CraftingAssemblerSimulation> assemblerSimulations = new Reference2ObjectOpenHashMap<>(0);
     private final Map<IPatternDetails, List<ItemStack>> defaultRemainders = new Reference2ObjectOpenHashMap<>();
@@ -236,18 +242,38 @@ public class CraftingCalculation {
                                GenericStack output, CalculationStrategy strategy,
                                @Nullable Object sharedMemoCache, long craftingSessionEpoch) {
         this(level, grid, simRequester, output, strategy, createPerformanceListener(), sharedMemoCache,
-            craftingSessionEpoch);
+            craftingSessionEpoch, nextCalculationId(), System.nanoTime());
+    }
+
+    public CraftingCalculation(World level, IGrid grid, ICraftingSimulationRequester simRequester,
+                               GenericStack output, CalculationStrategy strategy,
+                               @Nullable Object sharedMemoCache, long craftingSessionEpoch,
+                               long calculationId, long createdNanos) {
+        this(level, grid, simRequester, output, strategy, createPerformanceListener(), sharedMemoCache,
+            craftingSessionEpoch, calculationId, createdNanos);
     }
 
     private CraftingCalculation(World level, IGrid grid, ICraftingSimulationRequester simRequester,
                                 GenericStack output, CalculationStrategy strategy,
                                 CraftingPerformanceListener performanceListener,
                                 @Nullable Object sharedMemoCache, long craftingSessionEpoch) {
+        this(level, grid, simRequester, output, strategy, performanceListener, sharedMemoCache,
+            craftingSessionEpoch, nextCalculationId(), System.nanoTime());
+    }
+
+    private CraftingCalculation(World level, IGrid grid, ICraftingSimulationRequester simRequester,
+                                GenericStack output, CalculationStrategy strategy,
+                                CraftingPerformanceListener performanceListener,
+                                @Nullable Object sharedMemoCache, long craftingSessionEpoch,
+                                long calculationId, long createdNanos) {
         this.level = level;
         this.output = output.what();
         this.requestedAmount = output.amount();
         this.strategy = strategy;
         this.craftingSessionEpoch = craftingSessionEpoch;
+        this.calculationId = calculationId > 0L ? calculationId : nextCalculationId();
+        this.createdNanos = createdNanos;
+        this.stageLogEnabled = AEConfig.instance().isCraftingPerformanceLogEnabled();
         this.simRequester = simRequester;
         this.performanceListener = performanceListener;
         this.temporaryProviders = List.copyOf(simRequester.getAdditionalProviders());
@@ -1617,6 +1643,113 @@ public class CraftingCalculation {
         this.processHashPowers.removeInt(this.processHashPowers.size() - 1);
     }
 
+    public static long nextCalculationId() {
+        return NEXT_CALCULATION_ID.incrementAndGet();
+    }
+
+    public long getCalculationId() {
+        return this.calculationId;
+    }
+
+    public static void logStageImmediate(long calculationId, @Nullable AEKey target, long amount,
+                                         String stage, String event, long originNanos, long stageStartNanos,
+                                         @Nullable Throwable failure, boolean limitExceeded, boolean cancelled) {
+        long now = System.nanoTime();
+        long elapsedNanos = Math.max(0L, now - originNanos);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(elapsedNanos);
+        long elapsedUs = TimeUnit.NANOSECONDS.toMicros(elapsedNanos);
+        String targetText = formatTargetForStageLog(target);
+        String threadName = sanitizeStageLogText(Thread.currentThread().getName());
+        if ("start".equals(event)) {
+            AELog.craftingPerformance(
+                "calculationId=%d stage=%s event=start target=%s amount=%d thread=%s elapsedMs=%d elapsedUs=%d",
+                calculationId, stage, targetText, amount, threadName, elapsedMs, elapsedUs);
+            return;
+        }
+        long stageNanos = Math.max(0L, now - stageStartNanos);
+        long stageUs = TimeUnit.NANOSECONDS.toMicros(stageNanos);
+        String outcome = classifyStageOutcome(failure, limitExceeded, cancelled);
+        AELog.craftingPerformance(
+            "calculationId=%d stage=%s event=%s outcome=%s target=%s amount=%d thread=%s elapsedMs=%d elapsedUs=%d stageUs=%d",
+            calculationId, stage, event, outcome, targetText, amount, threadName, elapsedMs, elapsedUs, stageUs);
+    }
+
+    private static String formatTargetForStageLog(@Nullable AEKey target) {
+        if (target == null) {
+            return "null";
+        }
+        return sanitizeStageLogText(target.toString());
+    }
+
+    private static String sanitizeStageLogText(@Nullable String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "unknown";
+        }
+        int len = Math.min(raw.length(), STAGE_LOG_TEXT_LIMIT);
+        var sb = new StringBuilder(len + 3);
+        for (int i = 0; i < len; i++) {
+            char ch = raw.charAt(i);
+            if (ch == '\r' || ch == '\n' || ch == '\t') {
+                sb.append(' ');
+            } else {
+                sb.append(ch);
+            }
+        }
+        if (raw.length() > STAGE_LOG_TEXT_LIMIT) {
+            sb.append("...");
+        }
+        return sb.toString();
+    }
+
+    private static String classifyStageOutcome(@Nullable Throwable failure, boolean limitExceeded, boolean cancelled) {
+        if (failure == null) {
+            return "ok";
+        }
+        if (failure instanceof CraftingCalculationFailure calcFailure) {
+            if (limitExceeded || calcFailure.getMessageKey() == PlayerMessages.CraftingTooLong) {
+                return "timeout";
+            }
+            var key = calcFailure.getMessageKey();
+            return "failure:" + (key != null ? key.name() : "unknown");
+        }
+        if (failure instanceof AmountOverflowException || failure instanceof CraftingAmountOverflow) {
+            return "overflow";
+        }
+        if (failure instanceof CancellationException) {
+            return limitExceeded ? "timeout" : "cancelled";
+        }
+        if (failure instanceof InterruptedException) {
+            if (limitExceeded) {
+                return "timeout";
+            }
+            return cancelled ? "cancelled" : "interrupted";
+        }
+        return "error:" + failure.getClass().getSimpleName();
+    }
+
+    private void logStage(String stage, String event, long stageStartNanos, @Nullable Throwable failure) {
+        logStageImmediate(this.calculationId, this.output, this.requestedAmount, stage, event,
+            this.createdNanos, stageStartNanos, failure, this.limitExceeded, this.cancelled);
+    }
+
+    private <T> T runStage(boolean stageLogEnabled, String stage, InterruptibleSupplier<T> action)
+        throws InterruptedException {
+        if (!stageLogEnabled) {
+            return action.get();
+        }
+        long stageStart = System.nanoTime();
+        logStage(stage, "start", stageStart, null);
+        Throwable failure = null;
+        try {
+            return action.get();
+        } catch (Throwable t) {
+            failure = t;
+            throw t;
+        } finally {
+            logStage(stage, "end", stageStart, failure);
+        }
+    }
+
     public ICraftingPlan run() throws InterruptedException {
         this.workerThread = Thread.currentThread();
         ACTIVE_CALCULATION.set(this);
@@ -1628,6 +1761,11 @@ public class CraftingCalculation {
             this.hasWallLimit = true;
             this.wallDeadline = calculationStart + limit;
         }
+        final boolean stageLogEnabled = this.stageLogEnabled || AEConfig.instance().isCraftingPerformanceLogEnabled();
+        if (stageLogEnabled) {
+            logStage("run", "start", calculationStart, null);
+        }
+        Throwable runFailure = null;
         try {
             startPerformanceListener();
             if (!TickHandler.instance().registerCraftingSimulation(this.level, this, this.craftingSessionEpoch)) {
@@ -1641,10 +1779,12 @@ public class CraftingCalculation {
             try {
                 long initialNetRev = getNetworkRevision();
                 long initialRecipeGen = RecipeVersionTracker.currentGeneration();
-                plan = isPerformanceTrackingEnabled() ? timed("compute-plan", this::computePlan) : computePlan();
+                plan = runStage(stageLogEnabled, "compute",
+                    () -> isPerformanceTrackingEnabled() ? timed("compute-plan", this::computePlan) : computePlan());
                 if (plan instanceof CraftingPlan craftingPlan) {
-                    var repaired = isPerformanceTrackingEnabled()
-                        ? timed("repair-plan", () -> repairPlan(craftingPlan)) : repairPlan(craftingPlan);
+                    var repaired = runStage(stageLogEnabled, "repair",
+                        () -> isPerformanceTrackingEnabled()
+                            ? timed("repair-plan", () -> repairPlan(craftingPlan)) : repairPlan(craftingPlan));
                     if ((getNetworkRevision() != initialNetRev
                         || RecipeVersionTracker.currentGeneration() != initialRecipeGen)
                         && !this.cancelled && !isTimeLimitExceeded()) {
@@ -1656,24 +1796,34 @@ public class CraftingCalculation {
                         this.plansKnownToRun.clear();
                         this.assemblerSimulations.values().forEach(CraftingAssemblerSimulation::clearSuspendedSearches);
                         resetAttemptState();
-                        var recomputed = isPerformanceTrackingEnabled()
-                            ? timed("compute-plan", this::computePlan) : computePlan();
+                        var recomputed = runStage(stageLogEnabled, "compute",
+                            () -> isPerformanceTrackingEnabled()
+                                ? timed("compute-plan", this::computePlan) : computePlan());
                         if (recomputed instanceof CraftingPlan recomputedPlan) {
-                            repaired = isPerformanceTrackingEnabled()
-                                ? timed("repair-plan", () -> repairPlan(recomputedPlan)) : repairPlan(recomputedPlan);
+                            repaired = runStage(stageLogEnabled, "repair",
+                                () -> isPerformanceTrackingEnabled()
+                                    ? timed("repair-plan", () -> repairPlan(recomputedPlan)) : repairPlan(recomputedPlan));
                         } else {
                             plan = recomputed;
                             repaired = null;
                         }
                     }
-                    if (repaired != null) {
-                        plan = this.simRequester instanceof BatchCraftingRequest batch
-                            ? batch.finish(repaired) : repaired;
-                    } else {
-                        validateAmounts(plan);
-                    }
+                    final var finalPlan = plan;
+                    final var finalRepaired = repaired;
+                    plan = runStage(stageLogEnabled, "publish", () -> {
+                        if (finalRepaired != null) {
+                            return this.simRequester instanceof BatchCraftingRequest batch
+                                ? batch.finish(finalRepaired) : finalRepaired;
+                        }
+                        validateAmounts(finalPlan);
+                        return finalPlan;
+                    });
                 } else {
-                    validateAmounts(plan);
+                    final var finalPlan = plan;
+                    plan = runStage(stageLogEnabled, "publish", () -> {
+                        validateAmounts(finalPlan);
+                        return finalPlan;
+                    });
                 }
             } finally {
                 // Include the final repair in the summary, while keeping the actual log write outside it.
@@ -1706,22 +1856,35 @@ public class CraftingCalculation {
             }
             return plan;
         } catch (InterruptedException ex) {
+            runFailure = ex;
             Thread.currentThread().interrupt();
             throw ex;
         } catch (AmountOverflowException overflow) {
+            runFailure = overflow;
             AELog.error("Crafting quantity overflow: output=%s requested=%d material=%s amount=%s limit=%d",
                 this.output, this.requestedAmount, overflow.getKey(), overflow.getAmount(), Long.MAX_VALUE);
             throw new CraftingAmountOverflow(overflow);
         } catch (CraftingCalculationFailure ex) {
+            runFailure = ex;
             // An expected outcome the player is told about, not worth a stack trace in the log
             throw ex;
         } catch (Exception ex) {
+            runFailure = ex;
             AELog.info(ex, "Exception during crafting calculation.");
             throw new RuntimeException(ex);
+        } catch (Error err) {
+            runFailure = err;
+            throw err;
         } finally {
             ACTIVE_CALCULATION.remove();
-            this.finish();
-            this.workerThread = null;
+            try {
+                if (stageLogEnabled) {
+                    logStage("run", "end", calculationStart, runFailure);
+                }
+            } finally {
+                this.finish();
+                this.workerThread = null;
+            }
         }
     }
 

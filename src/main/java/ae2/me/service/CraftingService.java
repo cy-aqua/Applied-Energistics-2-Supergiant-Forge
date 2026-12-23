@@ -430,27 +430,46 @@ public class CraftingService implements ICraftingService, IGridServiceProvider {
             throw new IllegalArgumentException("Invalid Crafting Job Request");
         }
 
-        this.craftingProviders.ensureInitialized();
-        long currentRevision = this.craftingProviders.getRevision();
-        if (this.craftingMemoCache == null) {
-            this.craftingMemoCache = CacheBuilder.newBuilder()
-                                                 .maximumSize(Math.max(0, AEConfig.instance().getMemoizationCacheSize()))
-                                                 .build();
+        final long calculationId = CraftingCalculation.nextCalculationId();
+        final long createdNanos = System.nanoTime();
+        final boolean stageLogEnabled = AEConfig.instance().isCraftingPerformanceLogEnabled();
+        if (stageLogEnabled) {
+            CraftingCalculation.logStageImmediate(calculationId, what, amount, "submit", "start",
+                createdNanos, createdNanos, null, false, false);
         }
-        if (this.memoRevision != currentRevision) {
-            this.craftingMemoCache.invalidateAll();
-            this.memoRevision = currentRevision;
-            // Patterns changed: any cached graph structure is stale.
-            this.graphCache.clear();
-            this.graphCacheRevision = currentRevision;
-            this.simulationClosures.clear();
+        Throwable submitFailure = null;
+        try {
+            this.craftingProviders.ensureInitialized();
+            long currentRevision = this.craftingProviders.getRevision();
+            if (this.craftingMemoCache == null) {
+                this.craftingMemoCache = CacheBuilder.newBuilder()
+                                                     .maximumSize(Math.max(0, AEConfig.instance().getMemoizationCacheSize()))
+                                                     .build();
+            }
+            if (this.memoRevision != currentRevision) {
+                this.craftingMemoCache.invalidateAll();
+                this.memoRevision = currentRevision;
+                // Patterns changed: any cached graph structure is stale.
+                this.graphCache.clear();
+                this.graphCacheRevision = currentRevision;
+                this.simulationClosures.clear();
+            }
+
+            final long craftingSessionEpoch = TickHandler.instance().getCraftingSessionEpoch();
+            final CraftingCalculation job = new CraftingCalculation(world, this.grid, simRequester,
+                new GenericStack(what, amount), strategy, this.craftingMemoCache, craftingSessionEpoch,
+                calculationId, createdNanos);
+
+            return CRAFTING_POOL.submit(job::run);
+        } catch (Throwable failure) {
+            submitFailure = failure;
+            throw failure;
+        } finally {
+            if (stageLogEnabled) {
+                CraftingCalculation.logStageImmediate(calculationId, what, amount, "submit", "end",
+                    createdNanos, createdNanos, submitFailure, false, false);
+            }
         }
-
-        final long craftingSessionEpoch = TickHandler.instance().getCraftingSessionEpoch();
-        final CraftingCalculation job = new CraftingCalculation(world, this.grid, simRequester,
-            new GenericStack(what, amount), strategy, this.craftingMemoCache, craftingSessionEpoch);
-
-        return CRAFTING_POOL.submit(job::run);
     }
 
     /**
