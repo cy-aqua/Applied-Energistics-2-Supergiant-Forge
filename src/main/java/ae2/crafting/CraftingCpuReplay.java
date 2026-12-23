@@ -2025,6 +2025,12 @@ final class CraftingCpuReplay {
     }
 
     private void detectZeroNetPairs() {
+        var componentSizes = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+        for (int i = 0, n = this.tasks.size(); i < n; i++) {
+            var t = (Task) this.taskElements[i];
+            if (!this.seeds.isCyclicPattern(t.pattern)) continue;
+            componentSizes.addTo(this.seeds.componentId(t.pattern), 1);
+        }
         var singleEdge = new ObjectArrayList<Task>();
         var singleInKey = new ObjectArrayList<AEKey>();
         var singleInAmt = new it.unimi.dsi.fastutil.longs.LongArrayList();
@@ -2033,6 +2039,9 @@ final class CraftingCpuReplay {
         for (int i = 0, n = this.tasks.size(); i < n; i++) {
             var t = (Task) this.taskElements[i];
             if (!this.seeds.isCyclicPattern(t.pattern) || this.seeds.isSinglePatternCycle(t.pattern)) continue;
+            // Only isolated 2-pattern SCCs have no same-SCC sibling that could bypass CraftingSeedReservations
+            // and drain X/Y ahead of the pair on the real CPU. Larger SCCs fall back conservatively.
+            if (componentSizes.get(this.seeds.componentId(t.pattern)) != 2) continue;
             if (t.pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(t.pattern) || t.substituting) continue;
             if (t.outputCount != 1 || t.inputs.length != 1) continue;
             var transition = transitionOf(t);
@@ -2406,9 +2415,26 @@ final class CraftingCpuReplay {
             long guardY = this.seeds.reservedOutside(this.patternIds, pairIds, p.y());
             long availX = Math.max(0L, heldX - guardX);
             long availY = Math.max(0L, heldY - guardY);
-            // Bootstrap seed proof: must hold at least one full minimal round-trip peak on X or Y with overflow headroom.
-            boolean startX = availX >= p.peakX() && p.peakY() <= Long.MAX_VALUE - heldY;
-            boolean startY = !startX && availY >= p.peakY() && p.peakX() <= Long.MAX_VALUE - heldX;
+            // When no CPU dispatchOrder certificate is emitted (e.g. mixed assembler plans), the real CPU enforces
+            // only CraftingSeedReservations.protect() (reserving 1 craft = a of X while f>0, and c of Y while r>0).
+            // For asymmetric round-trips (uF > 1 or uR > 1), an outside consumer can drain X/Y down to a/c before
+            // the pair completes a round-trip unless surplus covers all outside demand as well.
+            long outsideDemandX = this.recordDispatchOrder ? 0L : outsideTotalDemandForPair(f, r, p.x());
+            long outsideDemandY = this.recordDispatchOrder ? 0L : outsideTotalDemandForPair(f, r, p.y());
+            boolean xSafeForStartX = this.recordDispatchOrder || p.uForward() == 1L
+                || (outsideDemandX != Long.MAX_VALUE && availX - outsideDemandX >= p.peakX());
+            boolean ySafeForStartX = this.recordDispatchOrder || p.uReverse() == 1L
+                || (outsideDemandY != Long.MAX_VALUE && availY >= outsideDemandY);
+            boolean ySafeForStartY = this.recordDispatchOrder || p.uReverse() == 1L
+                || (outsideDemandY != Long.MAX_VALUE && availY - outsideDemandY >= p.peakY());
+            boolean xSafeForStartY = this.recordDispatchOrder || p.uForward() == 1L
+                || (outsideDemandX != Long.MAX_VALUE && availX >= outsideDemandX);
+            // Bootstrap seed proof: must hold at least one full minimal round-trip peak on X or Y with overflow headroom
+            // and real-CPU order safety.
+            boolean startX = xSafeForStartX && ySafeForStartX
+                && availX >= p.peakX() && p.peakY() <= Long.MAX_VALUE - heldY;
+            boolean startY = !startX && ySafeForStartY && xSafeForStartY
+                && availY >= p.peakY() && p.peakX() <= Long.MAX_VALUE - heldX;
             if (!startX && !startY) continue;
             long cycles = Math.min(f.remaining / p.uForward(), r.remaining / p.uReverse());
             if (cycles <= 0L) continue;
@@ -2442,6 +2468,34 @@ final class CraftingCpuReplay {
             any = true;
         }
         return any;
+    }
+
+    /**
+     * Exact total remaining demand of all tasks outside {@code (f, r)} on {@code key}.
+     * Returns {@link Long#MAX_VALUE} conservatively if any outside active task lacks exact unit demand
+     * and can consume {@code key}.
+     */
+    private long outsideTotalDemandForPair(Task f, Task r, AEKey key) {
+        long total = 0L;
+        for (int i = 0, n = this.tasks.size(); i < n; i++) {
+            var t = (Task) this.taskElements[i];
+            if (t == f || t == r || t.remaining <= 0L) continue;
+            if (t.ownExactUnitDemand != null) {
+                long unit = t.ownExactUnitDemand.getLong(key);
+                if (unit > 0L) {
+                    total = LongMath.saturatedAdd(total, LongMath.saturatedMultiply(unit, t.remaining));
+                }
+                continue;
+            }
+            for (var input : t.inputs) {
+                for (var possible : input.possibleInputs()) {
+                    if (possible.what().equals(key) || possible.what().getPrimaryKey().equals(key.getPrimaryKey())) {
+                        return Long.MAX_VALUE;
+                    }
+                }
+            }
+        }
+        return total;
     }
 
     private CraftingReplayWakeups buildWakeups() {
