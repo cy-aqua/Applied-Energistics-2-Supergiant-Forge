@@ -9,6 +9,7 @@ import ae2.api.networking.crafting.ICraftingSimulationRequester;
 import ae2.api.networking.security.IActionSource;
 import ae2.api.stacks.AEItemKey;
 import ae2.api.stacks.AEKey;
+import ae2.api.stacks.AEKeyType;
 import ae2.api.stacks.GenericStack;
 import ae2.api.stacks.KeyCounter;
 import ae2.core.AEConfig;
@@ -18,7 +19,12 @@ import ae2.hooks.ticking.TickHandler;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.InventoryCrafting;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTBase;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.network.PacketBuffer;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.text.ITextComponent;
+import net.minecraft.util.text.TextComponentString;
 import net.minecraft.world.World;
 import net.minecraftforge.fml.common.FMLCommonHandler;
 import net.minecraftforge.fml.common.IFMLSidedHandler;
@@ -26,6 +32,7 @@ import net.minecraftforge.fml.relauncher.Side;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.LoggingException;
 import org.apache.logging.log4j.message.Message;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -47,6 +54,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -503,6 +511,338 @@ class CraftingWallBudgetAndStageLogTest extends CraftingRecipeTestSupport {
         }
     }
 
+    @Test
+    void stageLogAppenderExceptionDoesNotDropFutureOrOverwritePlan() throws Exception {
+        AEConfig.DEBUG.craftingPerformanceLog = true;
+
+        var injectedThrows = new AtomicInteger();
+        try (var ignored = new FaultInjectingLogAppender(
+            msg -> msg.contains("[AE2 Crafting Performance]"), injectedThrows)) {
+            assertThrows(RuntimeException.class, () -> AELog.craftingPerformance("fault-injection-probe"),
+                "fault-injecting appender must actually propagate RuntimeException from AELog.craftingPerformance");
+            injectedThrows.set(0);
+
+            var net = new CraftingTestNetwork();
+            net.pattern("make_out", CraftingTestNetwork.of("log_fail_in", 2), CraftingTestNetwork.of("log_fail_out", 1));
+            net.store("log_fail_in", 16);
+
+            Future<ICraftingPlan> future = net.grid().getCraftingService().beginCraftingCalculation(
+                CraftingTestNetwork.world(), requesterFor(net), CraftingTestNetwork.key("log_fail_out"), 4L,
+                CalculationStrategy.REPORT_MISSING_ITEMS);
+            assertNotNull(future, "beginCraftingCalculation must still return Future when submit stage logs throw");
+            assertFalse(future.isCancelled(), "returned Future must not be cancelled");
+            assertTrue(injectedThrows.get() >= 2,
+                "expected submit start and end logs to trigger injected throws, got " + injectedThrows.get());
+
+            ICraftingPlan plan = driveFutureToCompletion(future);
+            assertNotNull(plan);
+            assertEquals(4L, plan.finalOutput().amount());
+            assertTrue(plan.missingItems().isEmpty());
+            assertEquals(8L, plan.usedItems().get(CraftingTestNetwork.key("log_fail_in")));
+            assertTrue(injectedThrows.get() >= 10,
+                "expected stage logs and performance summary log to trigger injected throws, got " + injectedThrows.get());
+            assertFalse(CraftingCalculation.isCalculationThread(),
+                "ACTIVE_CALCULATION ThreadLocal must not leak when stage logging throws");
+        }
+    }
+
+    @Test
+    void stageLogExceptionInCriticalFinallyStagesDoesNotOverwriteFutureOrPlan() throws Exception {
+        AEConfig.DEBUG.craftingPerformanceLog = true;
+
+        String[] criticalMatchers = {
+            "stage=submit event=end",
+            "stage=compute event=end",
+            "stage=repair event=end",
+            "stage=publish event=end",
+            "stage=run event=end"
+        };
+
+        for (int i = 0; i < criticalMatchers.length; i++) {
+            String matcher = criticalMatchers[i];
+            String inName = "finally_in_" + i;
+            String outName = "finally_out_" + i;
+            var injectedThrows = new AtomicInteger();
+            try (var ignored = new FaultInjectingLogAppender(
+                msg -> msg.contains("[AE2 Crafting Performance]") && msg.contains(matcher), injectedThrows)) {
+                var net = new CraftingTestNetwork();
+                net.pattern("make", CraftingTestNetwork.of(inName, 1), CraftingTestNetwork.of(outName, 1));
+                net.store(inName, 6);
+
+                Future<ICraftingPlan> future = net.grid().getCraftingService().beginCraftingCalculation(
+                    CraftingTestNetwork.world(), requesterFor(net), CraftingTestNetwork.key(outName), 3L,
+                    CalculationStrategy.REPORT_MISSING_ITEMS);
+                assertNotNull(future, "Future must not be lost when [" + matcher + "] throws");
+
+                ICraftingPlan plan = driveFutureToCompletion(future);
+                assertNotNull(plan, "plan must not be overwritten when [" + matcher + "] throws");
+                assertEquals(3L, plan.finalOutput().amount());
+                assertTrue(plan.missingItems().isEmpty());
+                assertEquals(1, injectedThrows.get(),
+                    "expected targeted fault injection to fire exactly once for [" + matcher + "]");
+            }
+        }
+
+        // Also fault-inject exclusively on LoggingCraftingPerformanceListener.finish() (non-stage summary log)
+        var summaryThrows = new AtomicInteger();
+        try (var ignored = new FaultInjectingLogAppender(
+            msg -> msg.contains("[AE2 Crafting Performance]") && !msg.contains("stage="), summaryThrows)) {
+            var net = new CraftingTestNetwork();
+            net.pattern("make_summary", CraftingTestNetwork.of("sum_in", 1), CraftingTestNetwork.of("sum_out", 1));
+            net.store("sum_in", 5);
+
+            Future<ICraftingPlan> future = net.grid().getCraftingService().beginCraftingCalculation(
+                CraftingTestNetwork.world(), requesterFor(net), CraftingTestNetwork.key("sum_out"), 2L,
+                CalculationStrategy.REPORT_MISSING_ITEMS);
+            assertNotNull(future);
+
+            ICraftingPlan plan = driveFutureToCompletion(future);
+            assertNotNull(plan);
+            assertEquals(2L, plan.finalOutput().amount());
+            assertTrue(plan.missingItems().isEmpty());
+            assertTrue(summaryThrows.get() >= 1,
+                "expected performance summary log fault injection to fire");
+        }
+    }
+
+    @Test
+    void stageLogExceptionDoesNotMaskOriginalCalculationFailure() throws Exception {
+        AEConfig.DEBUG.craftingPerformanceLog = true;
+
+        var injectedThrows = new AtomicInteger();
+        try (var ignored = new FaultInjectingLogAppender(msg -> true, injectedThrows)) {
+            // 1) Unexpected pattern exception must keep its original IllegalStateException cause
+            var errorNet = new CraftingTestNetwork();
+            var errorOutputs = List.of(new GenericStack(AEItemKey.of(Items.APPLE), 1));
+            errorNet.addPattern(new IPatternDetails() {
+                @Override
+                public AEItemKey getDefinition() {
+                    return AEItemKey.of(Items.PAPER);
+                }
+
+                @Override
+                public IInput[] getInputs() {
+                    if (CraftingCalculation.isCalculationThread()) {
+                        throw new IllegalStateException("original pattern failure");
+                    }
+                    return new IInput[0];
+                }
+
+                @Override
+                public List<GenericStack> getOutputs() {
+                    return errorOutputs;
+                }
+            }, 0);
+
+            var thrown = assertThrows(RuntimeException.class, () -> errorNet.plan(AEItemKey.of(Items.APPLE), 2));
+            assertTrue(thrown.getCause() instanceof IllegalStateException,
+                "expected original IllegalStateException cause, got " + thrown.getCause());
+            assertEquals("original pattern failure", thrown.getCause().getMessage());
+            assertTrue(injectedThrows.get() >= 6,
+                "expected injected logging throws on failure path, got " + injectedThrows.get());
+
+            // 2) Timeout CraftingCalculationFailure must not be replaced by logging exception
+            injectedThrows.set(0);
+            AEConfig.CRAFTING.craftingCalculationLimitSeconds = 1;
+            var slowNet = new CraftingTestNetwork();
+            var slowInputs = new IAssemblerPattern.IInput[]{slowNet.input(1, "slow_err_a", "slow_err_b")};
+            slowNet.addPattern(new IAssemblerPattern() {
+                @Override
+                public AEItemKey getDefinition() {
+                    return AEItemKey.of(Items.PAPER);
+                }
+
+                @Override
+                public IInput[] getInputs() {
+                    return slowInputs;
+                }
+
+                @Override
+                public List<GenericStack> getOutputs() {
+                    return List.of(new GenericStack(AEItemKey.of(Items.CARROT), 1));
+                }
+
+                @Override
+                public boolean canSubstitute() {
+                    return true;
+                }
+
+                @Override
+                public boolean canSubstituteFluids() {
+                    return false;
+                }
+
+                @Override
+                public boolean isSlotEnabled(int slot) {
+                    return slot == 0;
+                }
+
+                @Override
+                public boolean isItemValid(int slot, AEItemKey key, World world) {
+                    return slot == 0;
+                }
+
+                @Override
+                public void fillCraftingGrid(KeyCounter[] table, CraftingGridAccessor grid) {
+                    grid.set(0, new ItemStack(Items.APPLE));
+                }
+
+                @Override
+                public ItemStack assemble(InventoryCrafting grid, World world) {
+                    try {
+                        Thread.sleep(1100);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return new ItemStack(Items.CARROT);
+                }
+            }, 0);
+            slowNet.store("slow_err_a", 10);
+
+            var timeoutFailure = assertThrows(CraftingCalculationFailure.class,
+                () -> slowNet.plan(AEItemKey.of(Items.CARROT), 1));
+            assertEquals(PlayerMessages.CraftingTooLong, timeoutFailure.getMessageKey());
+            assertTrue(injectedThrows.get() >= 6,
+                "expected injected logging throws on timeout path, got " + injectedThrows.get());
+        }
+    }
+
+    @Test
+    void throwingPerformanceListenerAndTargetToStringDegradeSafely() throws Exception {
+        AEConfig.DEBUG.craftingPerformanceLog = true;
+
+        // 1) Custom CraftingPerformanceListener throwing on start, stage, count, and finish
+        var net = new CraftingTestNetwork();
+        net.pattern("make_pl", CraftingTestNetwork.of("pl_in", 1), CraftingTestNetwork.of("pl_out", 1));
+        net.store("pl_in", 10);
+
+        String[] failPoints = {"start", "stage", "count", "finish"};
+        for (String failPoint : failPoints) {
+            var listenerThrows = new AtomicInteger();
+            var throwingListener = new CraftingPerformanceListener() {
+                @Override
+                public boolean isEnabled() {
+                    return true;
+                }
+
+                @Override
+                public void start(AEKey output, long amount) {
+                    if ("start".equals(failPoint)) {
+                        listenerThrows.incrementAndGet();
+                        throw new IllegalStateException("listener start boom");
+                    }
+                }
+
+                @Override
+                public void stage(String name, long nanos) {
+                    if ("stage".equals(failPoint)) {
+                        listenerThrows.incrementAndGet();
+                        throw new IllegalStateException("listener stage boom");
+                    }
+                }
+
+                @Override
+                public void count(String name, long amount) {
+                    if ("count".equals(failPoint)) {
+                        listenerThrows.incrementAndGet();
+                        throw new IllegalStateException("listener count boom");
+                    }
+                }
+
+                @Override
+                public void finish(long nanos, CraftingCalculation calculation) {
+                    if ("finish".equals(failPoint)) {
+                        listenerThrows.incrementAndGet();
+                        throw new IllegalStateException("listener finish boom");
+                    }
+                }
+            };
+
+            var calculation = net.calculation(CraftingTestNetwork.key("pl_out"), 3L, throwingListener, null);
+            ICraftingPlan plan = runCalculationDirectly(calculation);
+            assertNotNull(plan, "plan must succeed when listener throws at " + failPoint);
+            assertEquals(3L, plan.finalOutput().amount());
+            assertTrue(plan.missingItems().isEmpty());
+            assertTrue(listenerThrows.get() >= 1, "expected listener throw at " + failPoint);
+            assertFalse(calculation.isPerformanceTrackingEnabled(),
+                "performance listener must degrade to disabled after throwing at " + failPoint);
+        }
+
+        // 2) AEKey whose toString() throws must not break submission, stage logs, or calculation result
+        try (var logs = new CapturedLogs()) {
+            var keyNet = new CraftingTestNetwork();
+            var brokenTarget = new ThrowingToStringKey("broken_target");
+            var inputs = new IPatternDetails.IInput[]{keyNet.input(1, "broken_in")};
+            var outputs = List.of(new GenericStack(brokenTarget, 1));
+            keyNet.addPattern(new IPatternDetails() {
+                @Override
+                public AEItemKey getDefinition() {
+                    return AEItemKey.of(Items.PAPER);
+                }
+
+                @Override
+                public IInput[] getInputs() {
+                    return inputs;
+                }
+
+                @Override
+                public List<GenericStack> getOutputs() {
+                    return outputs;
+                }
+            }, 0);
+            keyNet.store("broken_in", 4);
+
+            Future<ICraftingPlan> future = keyNet.grid().getCraftingService().beginCraftingCalculation(
+                CraftingTestNetwork.world(), requesterFor(keyNet), brokenTarget, 2L,
+                CalculationStrategy.REPORT_MISSING_ITEMS);
+            assertNotNull(future);
+
+            ICraftingPlan plan = driveFutureToCompletion(future);
+            assertNotNull(plan);
+            assertEquals(2L, plan.finalOutput().amount());
+            assertTrue(plan.missingItems().isEmpty());
+
+            long calcId = findLastCalculationId(logs.perfLines(), "stage=submit event=start");
+            var calcLines = logs.stageLinesFor(calcId);
+            assertTrue(containsStage(calcLines, "submit", "end", "ok"), "missing submit end: " + calcLines);
+            assertTrue(containsStage(calcLines, "run", "end", "ok"), "missing run end: " + calcLines);
+            assertTrue(calcLines.get(0).contains("target=<target-error:ThrowingToStringKey>"),
+                "expected degraded target fallback in stage log: " + calcLines);
+        }
+    }
+
+    private static ICraftingPlan driveFutureToCompletion(Future<ICraftingPlan> future) throws Exception {
+        var simulateCraftingJobs = TickHandler.class.getDeclaredMethod("simulateCraftingJobs", World.class);
+        simulateCraftingJobs.setAccessible(true);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!future.isDone()) {
+            assertTrue(System.nanoTime() < deadline, "crafting calculation future did not finish in time");
+            simulateCraftingJobs.invoke(TickHandler.instance(), CraftingTestNetwork.world());
+            Thread.onSpinWait();
+        }
+        return future.get(2, TimeUnit.SECONDS);
+    }
+
+    private static ICraftingPlan runCalculationDirectly(CraftingCalculation calculation) throws Exception {
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var worker = executor.submit(calculation::run);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!worker.isDone()) {
+                assertTrue(System.nanoTime() < deadline, "direct calculation did not finish in time");
+                calculation.simulateFor(5_000);
+                Thread.onSpinWait();
+            }
+            ICraftingPlan plan = worker.get(2, TimeUnit.SECONDS);
+            assertFalse(executor.submit(CraftingCalculation::isCalculationThread).get(2, TimeUnit.SECONDS),
+                "ACTIVE_CALCULATION ThreadLocal must be cleared on the worker thread after run()");
+            return plan;
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
     private static ICraftingSimulationRequester requesterFor(CraftingTestNetwork net) {
         var grid = net.grid();
         var node = (IGridNode) Proxy.newProxyInstance(
@@ -711,6 +1051,194 @@ class CraftingWallBudgetAndStageLogTest extends CraftingRecipeTestSupport {
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException("Failed to detach test log capture", e);
             }
+        }
+    }
+
+    private static final class FaultInjectingLogAppender implements AutoCloseable {
+        private static final AtomicInteger APPENDER_IDS = new AtomicInteger();
+
+        private final Logger serverLogger;
+        private final Logger clientLogger;
+        private final Level previousServerLevel;
+        private final Level previousClientLevel;
+        private final Object appender;
+        private final Method removeAppender;
+        private final Method setLevel;
+
+        private FaultInjectingLogAppender(Predicate<String> shouldThrow, AtomicInteger throwCounter) {
+            try {
+                assertTrue(AELog.isLogEnabled());
+                this.serverLogger = LogManager.getFormatterLogger("AE2:S");
+                this.clientLogger = LogManager.getFormatterLogger("AE2:C");
+                this.previousServerLevel = this.serverLogger.getLevel();
+                this.previousClientLevel = this.clientLogger.getLevel();
+
+                Class<?> coreLoggerClass = Class.forName("org.apache.logging.log4j.core.Logger");
+                Class<?> appenderClass = Class.forName("org.apache.logging.log4j.core.Appender");
+                Class<?> errorHandlerClass = Class.forName("org.apache.logging.log4j.core.ErrorHandler");
+                Class<?> logEventClass = Class.forName("org.apache.logging.log4j.core.LogEvent");
+                Class<?> stateClass = Class.forName("org.apache.logging.log4j.core.LifeCycle$State");
+                Class<?> configuratorClass = Class.forName("org.apache.logging.log4j.core.config.Configurator");
+
+                Object errorHandler = Proxy.newProxyInstance(
+                    errorHandlerClass.getClassLoader(),
+                    new Class<?>[]{errorHandlerClass},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "equals" -> proxy == args[0];
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "toString" -> "TestNoopErrorHandler";
+                        default -> null;
+                    });
+
+                Object startedState = null;
+                for (Object constant : stateClass.getEnumConstants()) {
+                    if ("STARTED".equals(constant.toString())) {
+                        startedState = constant;
+                        break;
+                    }
+                }
+                final Object finalStartedState = startedState;
+                final Method getMessage = logEventClass.getMethod("getMessage");
+                final String appenderName = "ae2-stage-log-fault-injector-" + APPENDER_IDS.incrementAndGet();
+
+                this.appender = Proxy.newProxyInstance(
+                    appenderClass.getClassLoader(),
+                    new Class<?>[]{appenderClass},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "getName" -> appenderName;
+                        case "isStarted" -> true;
+                        case "isStopped" -> false;
+                        case "ignoreExceptions" -> false;
+                        case "getHandler" -> errorHandler;
+                        case "getState" -> finalStartedState;
+                        case "stop" -> method.getReturnType() == boolean.class ? true : null;
+                        case "append" -> {
+                            Object message = getMessage.invoke(args[0]);
+                            String formatted = message instanceof Message logMessage
+                                ? logMessage.getFormattedMessage() : String.valueOf(message);
+                            if (formatted != null && shouldThrow.test(formatted)) {
+                                throwCounter.incrementAndGet();
+                                throw new LoggingException("Injected logging failure for: " + formatted);
+                            }
+                            yield null;
+                        }
+                        case "equals" -> proxy == args[0];
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "toString" -> appenderName;
+                        default -> null;
+                    });
+
+                Method addAppender = coreLoggerClass.getMethod("addAppender", appenderClass);
+                this.removeAppender = coreLoggerClass.getMethod("removeAppender", appenderClass);
+                this.setLevel = configuratorClass.getMethod("setLevel", String.class, Level.class);
+
+                addAppender.invoke(this.serverLogger, this.appender);
+                addAppender.invoke(this.clientLogger, this.appender);
+                this.setLevel.invoke(null, "AE2:S", Level.INFO);
+                this.setLevel.invoke(null, "AE2:C", Level.INFO);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Failed to attach fault-injecting appender", e);
+            }
+        }
+
+        @Override
+        public void close() {
+            try {
+                this.removeAppender.invoke(this.serverLogger, this.appender);
+                this.removeAppender.invoke(this.clientLogger, this.appender);
+                if (this.previousServerLevel != null) {
+                    this.setLevel.invoke(null, "AE2:S", this.previousServerLevel);
+                }
+                if (this.previousClientLevel != null) {
+                    this.setLevel.invoke(null, "AE2:C", this.previousClientLevel);
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Failed to detach fault-injecting appender", e);
+            }
+        }
+    }
+
+    private static final class ThrowingToStringKey extends AEKey {
+        private static final AEKeyType TYPE = new AEKeyType(
+            new ResourceLocation("ae2test", "throwing_to_string"),
+            ThrowingToStringKey.class,
+            new TextComponentString("throwing")) {
+            @Override
+            public @Nullable AEKey readFromPacket(PacketBuffer input) {
+                return null;
+            }
+
+            @Override
+            public @Nullable AEKey loadKeyFromTag(NBTTagCompound tag) {
+                return null;
+            }
+        };
+
+        private final String id;
+
+        private ThrowingToStringKey(String id) {
+            this.id = id;
+        }
+
+        @Override
+        public AEKeyType getType() {
+            return TYPE;
+        }
+
+        @Override
+        public AEKey dropSecondary() {
+            return this;
+        }
+
+        @Override
+        public NBTTagCompound toTag() {
+            var tag = new NBTTagCompound();
+            tag.setString("id", this.id);
+            return tag;
+        }
+
+        @Override
+        public Object getPrimaryKey() {
+            return this.id;
+        }
+
+        @Override
+        public ResourceLocation getId() {
+            return new ResourceLocation("ae2test", this.id);
+        }
+
+        @Override
+        public void writeToPacket(PacketBuffer data) {
+        }
+
+        @Override
+        public Object getReadOnlyStack() {
+            return this.id;
+        }
+
+        @Override
+        protected ITextComponent computeDisplayName() {
+            return new TextComponentString(this.id);
+        }
+
+        @Override
+        public @Nullable NBTBase get(String componentId) {
+            return null;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ThrowingToStringKey key && this.id.equals(key.id);
+        }
+
+        @Override
+        public int hashCode() {
+            return this.id.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            throw new IllegalStateException("synthetic AEKey.toString failure");
         }
     }
 }

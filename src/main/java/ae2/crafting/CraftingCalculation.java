@@ -124,6 +124,7 @@ public class CraftingCalculation {
     private final KeyCounter recursiveMissingSeeds = KeyCounter.checked();
     private final Object monitor = new Object();
     private final CraftingPerformanceListener performanceListener;
+    private boolean performanceListenerFailed;
     private final CraftingAttemptMetrics attemptMetrics = new CraftingAttemptMetrics();
     private final Reference2ObjectOpenHashMap<IPatternDetails, CraftingPatternStructure> patternStructures = new Reference2ObjectOpenHashMap<>();
     private final Stopwatch watch = Stopwatch.createUnstarted();
@@ -275,7 +276,7 @@ public class CraftingCalculation {
         this.createdNanos = createdNanos;
         this.stageLogEnabled = AEConfig.instance().isCraftingPerformanceLogEnabled();
         this.simRequester = simRequester;
-        this.performanceListener = performanceListener;
+        this.performanceListener = performanceListener != null ? performanceListener : CraftingPerformanceListener.NOOP;
         this.temporaryProviders = List.copyOf(simRequester.getAdditionalProviders());
 
         if (sharedMemoCache instanceof Cache) {
@@ -315,8 +316,13 @@ public class CraftingCalculation {
     }
 
     private static CraftingPerformanceListener createPerformanceListener() {
-        return AEConfig.instance().isCraftingPerformanceLogEnabled()
-            ? new LoggingCraftingPerformanceListener() : CraftingPerformanceListener.NOOP;
+        try {
+            return AEConfig.instance().isCraftingPerformanceLogEnabled()
+                ? new LoggingCraftingPerformanceListener() : CraftingPerformanceListener.NOOP;
+        } catch (Throwable failure) {
+            isolateLoggingFailure(failure);
+            return CraftingPerformanceListener.NOOP;
+        }
     }
 
     private static long computePatternOutputCount(IPatternDetails pattern, AEKey what) {
@@ -1086,8 +1092,13 @@ public class CraftingCalculation {
     }
 
     private void startPerformanceListener() {
-        if (this.performanceListener.isEnabled()) {
+        if (!isPerformanceTrackingEnabled()) {
+            return;
+        }
+        try {
             this.performanceListener.start(this.output, this.requestedAmount);
+        } catch (Throwable failure) {
+            handlePerformanceListenerFailure(failure);
         }
     }
 
@@ -1651,34 +1662,61 @@ public class CraftingCalculation {
         return this.calculationId;
     }
 
+    private static void isolateLoggingFailure(Throwable failure) {
+        if (failure instanceof VirtualMachineError err) {
+            throw err;
+        }
+    }
+
+    private static void logSafe(Runnable action) {
+        try {
+            action.run();
+        } catch (Throwable failure) {
+            isolateLoggingFailure(failure);
+        }
+    }
+
+    /**
+     * Emits an immediate stage log line. Logging failures are strictly isolated so they can never abort
+     * calculation submission, overwrite a completed {@link ICraftingPlan}, or mask a calculation failure.
+     */
     public static void logStageImmediate(long calculationId, @Nullable AEKey target, long amount,
                                          String stage, String event, long originNanos, long stageStartNanos,
                                          @Nullable Throwable failure, boolean limitExceeded, boolean cancelled) {
-        long now = System.nanoTime();
-        long elapsedNanos = Math.max(0L, now - originNanos);
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(elapsedNanos);
-        long elapsedUs = TimeUnit.NANOSECONDS.toMicros(elapsedNanos);
-        String targetText = formatTargetForStageLog(target);
-        String threadName = sanitizeStageLogText(Thread.currentThread().getName());
-        if ("start".equals(event)) {
+        try {
+            long now = System.nanoTime();
+            long elapsedNanos = Math.max(0L, now - originNanos);
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(elapsedNanos);
+            long elapsedUs = TimeUnit.NANOSECONDS.toMicros(elapsedNanos);
+            String targetText = formatTargetForStageLog(target);
+            String threadName = sanitizeStageLogText(Thread.currentThread().getName());
+            if ("start".equals(event)) {
+                AELog.craftingPerformance(
+                    "calculationId=%d stage=%s event=start target=%s amount=%d thread=%s elapsedMs=%d elapsedUs=%d",
+                    calculationId, stage, targetText, amount, threadName, elapsedMs, elapsedUs);
+                return;
+            }
+            long stageNanos = Math.max(0L, now - stageStartNanos);
+            long stageUs = TimeUnit.NANOSECONDS.toMicros(stageNanos);
+            String outcome = classifyStageOutcome(failure, limitExceeded, cancelled);
             AELog.craftingPerformance(
-                "calculationId=%d stage=%s event=start target=%s amount=%d thread=%s elapsedMs=%d elapsedUs=%d",
-                calculationId, stage, targetText, amount, threadName, elapsedMs, elapsedUs);
-            return;
+                "calculationId=%d stage=%s event=%s outcome=%s target=%s amount=%d thread=%s elapsedMs=%d elapsedUs=%d stageUs=%d",
+                calculationId, stage, event, outcome, targetText, amount, threadName, elapsedMs, elapsedUs, stageUs);
+        } catch (Throwable logFailure) {
+            isolateLoggingFailure(logFailure);
         }
-        long stageNanos = Math.max(0L, now - stageStartNanos);
-        long stageUs = TimeUnit.NANOSECONDS.toMicros(stageNanos);
-        String outcome = classifyStageOutcome(failure, limitExceeded, cancelled);
-        AELog.craftingPerformance(
-            "calculationId=%d stage=%s event=%s outcome=%s target=%s amount=%d thread=%s elapsedMs=%d elapsedUs=%d stageUs=%d",
-            calculationId, stage, event, outcome, targetText, amount, threadName, elapsedMs, elapsedUs, stageUs);
     }
 
     private static String formatTargetForStageLog(@Nullable AEKey target) {
         if (target == null) {
             return "null";
         }
-        return sanitizeStageLogText(target.toString());
+        try {
+            return sanitizeStageLogText(target.toString());
+        } catch (Throwable failure) {
+            isolateLoggingFailure(failure);
+            return sanitizeStageLogText("<target-error:" + target.getClass().getSimpleName() + ">");
+        }
     }
 
     private static String sanitizeStageLogText(@Nullable String raw) {
@@ -1753,20 +1791,20 @@ public class CraftingCalculation {
     public ICraftingPlan run() throws InterruptedException {
         this.workerThread = Thread.currentThread();
         ACTIVE_CALCULATION.set(this);
-        long limit = this.testTimeLimitNanos >= 0L ? this.testTimeLimitNanos
-            : AEConfig.instance().getCraftingCalculationLimitNanos();
-        long calculationStart = System.nanoTime();
-        if (limit > 0) {
-            this.limitDeadline = LongMath.saturatedAdd(workerTime(), limit);
-            this.hasWallLimit = true;
-            this.wallDeadline = calculationStart + limit;
-        }
+        final long calculationStart = System.nanoTime();
         final boolean stageLogEnabled = this.stageLogEnabled || AEConfig.instance().isCraftingPerformanceLogEnabled();
-        if (stageLogEnabled) {
-            logStage("run", "start", calculationStart, null);
-        }
         Throwable runFailure = null;
         try {
+            long limit = this.testTimeLimitNanos >= 0L ? this.testTimeLimitNanos
+                : AEConfig.instance().getCraftingCalculationLimitNanos();
+            if (limit > 0) {
+                this.limitDeadline = LongMath.saturatedAdd(workerTime(), limit);
+                this.hasWallLimit = true;
+                this.wallDeadline = calculationStart + limit;
+            }
+            if (stageLogEnabled) {
+                logStage("run", "start", calculationStart, null);
+            }
             startPerformanceListener();
             if (!TickHandler.instance().registerCraftingSimulation(this.level, this, this.craftingSessionEpoch)) {
                 throw new InterruptedException("Crafting calculation session is closed");
@@ -1837,7 +1875,9 @@ public class CraftingCalculation {
             this.logCraftingJob(plan);
             if (this.usedCraftingTreeTestPattern) {
                 long elapsedNanos = System.nanoTime() - calculationStart;
-                AELog.info(
+                final long finalPlanningNanos = planningNanos;
+                final long finalPerfLoggingNanos = performanceLoggingNanos;
+                logSafe(() -> AELog.info(
                     "Crafting tree test completed output=%s requested=%d time=%d ms (%d us) "
                         + "planning=%d us performanceLogging=%d us workerPaused=%d us pauses=%d "
                         + "treeDepth=%d treeNodeCount=%d patternNodeCount=%d maxRequestDepth=%d",
@@ -1845,14 +1885,14 @@ public class CraftingCalculation {
                     this.requestedAmount,
                     TimeUnit.NANOSECONDS.toMillis(elapsedNanos),
                     TimeUnit.NANOSECONDS.toMicros(elapsedNanos),
-                    TimeUnit.NANOSECONDS.toMicros(planningNanos),
-                    TimeUnit.NANOSECONDS.toMicros(performanceLoggingNanos),
+                    TimeUnit.NANOSECONDS.toMicros(finalPlanningNanos),
+                    TimeUnit.NANOSECONDS.toMicros(finalPerfLoggingNanos),
                     TimeUnit.NANOSECONDS.toMicros(this.workerPausedNanos),
                     this.workerPauses,
                     this.getTreeDepth(),
                     this.getTreeNodeCount(),
                     this.getPatternNodeCount(),
-                    this.getMaxRequestDepth());
+                    this.getMaxRequestDepth()));
             }
             return plan;
         } catch (InterruptedException ex) {
@@ -1861,8 +1901,8 @@ public class CraftingCalculation {
             throw ex;
         } catch (AmountOverflowException overflow) {
             runFailure = overflow;
-            AELog.error("Crafting quantity overflow: output=%s requested=%d material=%s amount=%s limit=%d",
-                this.output, this.requestedAmount, overflow.getKey(), overflow.getAmount(), Long.MAX_VALUE);
+            logSafe(() -> AELog.error("Crafting quantity overflow: output=%s requested=%d material=%s amount=%s limit=%d",
+                this.output, this.requestedAmount, overflow.getKey(), overflow.getAmount(), Long.MAX_VALUE));
             throw new CraftingAmountOverflow(overflow);
         } catch (CraftingCalculationFailure ex) {
             runFailure = ex;
@@ -1870,7 +1910,7 @@ public class CraftingCalculation {
             throw ex;
         } catch (Exception ex) {
             runFailure = ex;
-            AELog.info(ex, "Exception during crafting calculation.");
+            logSafe(() -> AELog.info(ex, "Exception during crafting calculation."));
             throw new RuntimeException(ex);
         } catch (Error err) {
             runFailure = err;
@@ -3882,14 +3922,19 @@ public class CraftingCalculation {
     }
 
     private void logCraftingJob(ICraftingPlan plan) {
-        if (AELog.isCraftingLogEnabled()) {
+        if (!AELog.isCraftingLogEnabled()) {
+            return;
+        }
+        try {
             StringBuilder message = new StringBuilder();
             message.append("CraftingCalculation issued by %s requesting [%dx%s] breakdown:\n".formatted(
                 getActionSourceName(), this.requestedAmount, this.output));
-            for (int i = 0, iLimit = this.attempts.size(); i < iLimit; i++) {
-                var attempt = this.attempts.get(i);
-                message.append(" - %s in %d ms\n".formatted(
-                    attempt.description(), attempt.stopwatch().elapsed(TimeUnit.MILLISECONDS)));
+            if (this.attempts != null) {
+                for (int i = 0, iLimit = this.attempts.size(); i < iLimit; i++) {
+                    var attempt = this.attempts.get(i);
+                    message.append(" - %s in %d ms\n".formatted(
+                        attempt.description(), attempt.stopwatch().elapsed(TimeUnit.MILLISECONDS)));
+                }
             }
             message.append(" - final plan: %d (%d bytes)".formatted(plan.finalOutput().amount(), plan.bytes()));
             if (unavailableReasons != null) {
@@ -3899,7 +3944,9 @@ public class CraftingCalculation {
                 }
             }
 
-            AELog.crafting(message.toString());
+            AELog.crafting("%s", message.toString());
+        } catch (Throwable failure) {
+            isolateLoggingFailure(failure);
         }
     }
 
@@ -3963,36 +4010,69 @@ public class CraftingCalculation {
         return this.craftingSessionEpoch;
     }
 
+    private void handlePerformanceListenerFailure(Throwable failure) {
+        isolateLoggingFailure(failure);
+        this.performanceListenerFailed = true;
+    }
+
     public boolean isPerformanceTrackingEnabled() {
-        return this.performanceListener.isEnabled();
+        if (this.performanceListenerFailed) {
+            return false;
+        }
+        try {
+            return this.performanceListener.isEnabled();
+        } catch (Throwable failure) {
+            handlePerformanceListenerFailure(failure);
+            return false;
+        }
     }
 
     public void recordPerformanceStage(String name, long nanos) {
-        if (this.performanceListener.isEnabled()) {
+        if (!isPerformanceTrackingEnabled()) {
+            return;
+        }
+        try {
             this.performanceListener.stage(name, nanos);
+        } catch (Throwable failure) {
+            handlePerformanceListenerFailure(failure);
         }
     }
 
     void recordPerformanceSelfStage(String name, long nanos) {
-        if (this.performanceListener.isEnabled()) {
+        if (!isPerformanceTrackingEnabled()) {
+            return;
+        }
+        try {
             this.performanceListener.selfStage(name, nanos);
+        } catch (Throwable failure) {
+            handlePerformanceListenerFailure(failure);
         }
     }
 
     public void recordPerformanceCount(String name, long amount) {
-        if (this.performanceListener.isEnabled()) {
+        if (!isPerformanceTrackingEnabled()) {
+            return;
+        }
+        try {
             this.performanceListener.count(name, amount);
+        } catch (Throwable failure) {
+            handlePerformanceListenerFailure(failure);
         }
     }
 
     private void finishPerformanceListener(long nanos) {
-        if (this.performanceListener.isEnabled()) {
+        if (!isPerformanceTrackingEnabled()) {
+            return;
+        }
+        try {
             this.performanceListener.finish(nanos, this);
+        } catch (Throwable failure) {
+            handlePerformanceListenerFailure(failure);
         }
     }
 
     <T> T timed(String name, InterruptibleSupplier<T> supplier) throws InterruptedException {
-        if (!this.performanceListener.isEnabled()) {
+        if (!isPerformanceTrackingEnabled()) {
             return supplier.get();
         }
         long start = System.nanoTime();
@@ -4012,7 +4092,7 @@ public class CraftingCalculation {
 
     void runTimedCrafting(String name, CraftingRunnable runnable)
         throws InterruptedException, CraftBranchFailure {
-        if (!this.performanceListener.isEnabled()) {
+        if (!isPerformanceTrackingEnabled()) {
             runnable.run();
             return;
         }
