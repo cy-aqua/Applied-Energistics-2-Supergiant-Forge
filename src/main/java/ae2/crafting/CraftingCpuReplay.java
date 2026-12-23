@@ -418,8 +418,25 @@ final class CraftingCpuReplay {
      */
     static KeyCounter lacking(ICraftingPlan plan, CraftingCalculation calculation) throws InterruptedException {
         var extra = KeyCounter.checked();
-        var deficits = materialDeficits(plan);
-        if (deficits != null) extra.addAll(deficits);
+        var fast = new CraftingCpuReplay(calculation, plan, KeyCounter.checked());
+        if (fast.orderFree()) {
+            var exactDeficits = fast.orderFreeLacking(plan);
+            if (exactDeficits != null) {
+                if (exactDeficits.isEmpty()) {
+                    fast.recordAllocations(plan);
+                    return exactDeficits;
+                }
+                if (!fast.hasAnySubstitutingAssembler()) {
+                    fast.recordAllocations(plan);
+                    return exactDeficits;
+                }
+                extra.addAll(exactDeficits);
+            }
+        }
+        if (extra.isEmpty()) {
+            var deficits = optimisticMaterialDeficits(plan, calculation);
+            if (deficits != null) extra.addAll(deficits);
+        }
         for (int attempt = 0; attempt < MAX_SHORTAGE_ATTEMPTS; attempt++) {
             calculation.handlePausing();
             var replay = execute(plan, calculation, extra, false);
@@ -451,6 +468,103 @@ final class CraftingCpuReplay {
         throw CraftingCalculationFailure.withDetails(PlayerMessages.CraftingShortageResolutionLimit,
             plan.finalOutput().what().getDisplayName().createCopy(), Long.toString(plan.finalOutput().amount()),
             Integer.toString(MAX_SHORTAGE_ATTEMPTS));
+    }
+
+    private boolean hasAnySubstitutingAssembler() {
+        for (int i = 0, n = this.tasks.size(); i < n; i++) {
+            var pattern = ((Task) this.taskElements[i]).pattern;
+            if (pattern instanceof IAssemblerPattern assembler
+                && (read(assembler, assembler::canSubstitute) || read(assembler, assembler::canSubstituteFluids))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private @Nullable KeyCounter orderFreeLacking(ICraftingPlan plan) {
+        var balance = new MaterialBalance(this.tasks.size() + this.inventory.size());
+        this.inventory.forEachEntry(balance::supply);
+        for (int i = 0, iLimit = this.tasks.size(); i < iLimit; i++) {
+            var task = (Task) this.taskElements[i];
+            long times = task.remaining;
+            if (times <= 0L) continue;
+            for (var input : task.inputs) {
+                var possible = input.possibleInputs();
+                if (possible.length == 0) continue;
+                var first = possible[0];
+                balance.add(first.what(), first.amount(), input.getMultiplier(), -times);
+            }
+            for (int o = 0, oLimit = task.outputCount; o < oLimit; o++) {
+                var output = (GenericStack) task.outputs[o];
+                balance.add(output.what(), output.amount(), 1L, times);
+            }
+        }
+        var finalOutput = plan.finalOutput();
+        balance.add(finalOutput.what(), finalOutput.amount(), 1L, -1L);
+        return balance.deficits();
+    }
+
+    /**
+     * Optimistic material-balance lower bound for {@link #lacking(ICraftingPlan, CraftingCalculation)},
+     * extending {@link #materialDeficits(ICraftingPlan, KeyCounter)} to cover native {@link AECraftingPattern}s
+     * without ever overestimating deficits on substituting slots or foreign dynamic patterns.
+     */
+    private static @Nullable KeyCounter optimisticMaterialDeficits(ICraftingPlan plan, CraftingCalculation calculation) {
+        var balance = new MaterialBalance(plan.patternTimes().size() + plan.usedItems().size());
+        plan.usedItems().forEach(balance::supply);
+        plan.missingItems().forEach(balance::supply);
+        plan.emittedItems().forEach(balance::supply);
+        for (var iterator = Object2LongMaps.fastIterator(plan.patternTimes()); iterator.hasNext(); ) {
+            var entry = iterator.next();
+            var pattern = entry.getKey();
+            long times = entry.getLongValue();
+            if (times <= 0L) continue;
+            if (PseudoPatternDetails.isPseudo(pattern)) return null;
+            if (pattern instanceof IAssemblerPattern) {
+                if (pattern.getClass() != AECraftingPattern.class) return null;
+                var nativePattern = (AECraftingPattern) pattern;
+                if (nativePattern.canSubstituteFluids() && nativePattern.hasFluidSubstitutedInput()) return null;
+                var remainders = calculation.assemblerSimulation(nativePattern).defaultRemainders();
+                if (remainders == null) return null;
+                if (!nativePattern.canSubstitute()) {
+                    for (var input : replayInputs(pattern)) {
+                        var options = input.possibleInputs();
+                        if (options.length != 1) return null;
+                        var first = options[0];
+                        balance.add(first.what(), first.amount(), input.getMultiplier(), -times);
+                    }
+                    for (var rem : remainders) {
+                        balance.add(rem.getKey(), rem.getLongValue(), 1L, times);
+                    }
+                } else {
+                    if (!remainders.isEmpty() || !nativePattern.hasStandardIngredientMatching()) return null;
+                    // Substituting slots may consume alternatives; omit their inputs to preserve a strict lower bound.
+                }
+                CollectionLoops.forEach(read(pattern, pattern::getOutputs),
+                    output -> balance.add(output.what(), output.amount(), 1L, times));
+                continue;
+            }
+            for (var input : replayInputs(pattern)) {
+                var options = input.possibleInputs();
+                long multiplier = input.getMultiplier();
+                if (options.length != 1) {
+                    var possibleReturns = new ObjectOpenHashSet<AEKey>();
+                    for (var option : options) {
+                        var returned = input.getRemainingKey(option.what());
+                        if (returned != null && possibleReturns.add(returned)) balance.add(returned, 1, multiplier, times);
+                    }
+                    continue;
+                }
+                var first = options[0];
+                balance.add(first.what(), first.amount(), multiplier, -times);
+                var remaining = input.getRemainingKey(first.what());
+                if (remaining != null) balance.add(remaining, 1, multiplier, times);
+            }
+            CollectionLoops.forEach(read(pattern, pattern::getOutputs),
+                output -> balance.add(output.what(), output.amount(), 1L, times));
+        }
+        balance.add(plan.finalOutput().what(), plan.finalOutput().amount(), 1L, -1L);
+        return balance.deficits();
     }
 
     static @Nullable KeyCounter materialDeficits(ICraftingPlan plan) {
@@ -1877,12 +1991,23 @@ final class CraftingCpuReplay {
                     this.cyclicConsumersByKey.computeIfAbsent(key, ignored -> new ObjectArrayList<>(2)).add(task);
                 }
             }
-            if (task.pattern instanceof IAssemblerPattern
-                && (task.pattern.getClass() != AECraftingPattern.class
-                    || !((AECraftingPattern) task.pattern).hasStandardIngredientMatching()
-                    || !((AECraftingPattern) task.pattern).hasStandardRemainingItems())) {
-                if (this.dynamicConsumedKeys == null) this.dynamicConsumedKeys = new ObjectOpenHashSet<>();
-                this.dynamicConsumedKeys.addAll(taskKeys);
+            if (task.pattern instanceof IAssemblerPattern) {
+                boolean dynamicKeys;
+                if (task.pattern.getClass() != AECraftingPattern.class) {
+                    dynamicKeys = true;
+                } else {
+                    var nativePattern = (AECraftingPattern) task.pattern;
+                    // Standard matching recipes whose getRemainingItems override (e.g. GTShapedOreRecipe) produces
+                    // zero default remainders do not introduce dynamic remainder contention on fixed grids;
+                    // substituting recipes with non-standard remainders are checked for damageable/container candidates
+                    // inside the batched nativeSubTasks probe below.
+                    dynamicKeys = !nativePattern.hasStandardIngredientMatching()
+                        || (!nativePattern.hasStandardRemainingItems() && this.seeds.hasDefaultRemainders(task.pattern));
+                }
+                if (dynamicKeys) {
+                    if (this.dynamicConsumedKeys == null) this.dynamicConsumedKeys = new ObjectOpenHashSet<>();
+                    this.dynamicConsumedKeys.addAll(taskKeys);
+                }
             }
             for (var key : taskKeys) {
                 consumerCounts.addTo(key, 1);
@@ -1919,14 +2044,21 @@ final class CraftingCpuReplay {
             }
             if (nativeSubTasks != null) {
                 // Single batched main-thread probe: identify ONLY slots of native AECraftingPatterns that
-                // genuinely have >= 2 reachable valid candidates in keysByGroup. Slots with only 1 reachable
-                // candidate cannot substitute and must not falsely block upstream/sibling batching.
+                // genuinely have >= 2 reachable valid candidates in keysByGroup, warm assemblerSimulation.valid,
+                // pre-populate replay candidates without per-slot handoffs, and detect any damageable/container
+                // candidate on non-standard getRemainingItems recipes.
                 final var subTasks = nativeSubTasks;
-                Supplier<ObjectArrayList<NativeSubSlotMatch>> probe = () -> {
+                Supplier<NativeSubProbeResult> probe = () -> {
                     ObjectArrayList<NativeSubSlotMatch> matches = null;
+                    ObjectOpenHashSet<AEKey> extraDynamic = null;
+                    var precomputedCandidates = new Reference2ObjectOpenHashMap<IPatternDetails.IInput, ObjectArrayList<GenericStack>>();
                     for (int t = 0, tSize = subTasks.size(); t < tSize; t++) {
                         var subTask = subTasks.get(t);
                         var nativePattern = (AECraftingPattern) subTask.pattern;
+                        var sim = this.calculation.assemblerSimulation(nativePattern);
+                        boolean checkNonStandardRem = !nativePattern.hasStandardRemainingItems()
+                            && !this.seeds.hasDefaultRemainders(nativePattern);
+                        boolean taskHasPotentialRem = false;
                         for (var input : nativePattern.getInputs()) {
                             if (nativePattern.exactCandidate(input) != null) continue;
                             var possible = input.possibleInputs();
@@ -1934,45 +2066,80 @@ final class CraftingCpuReplay {
                             var primary = possible[0].what();
                             var valid = new ObjectOpenHashSet<AEKey>(4);
                             var checkedGroups = new ObjectOpenHashSet<Object>(2);
+                            var candList = new ObjectArrayList<GenericStack>(possible.length);
                             for (var p : possible) {
+                                candList.add(p);
                                 var g = p.what().getPrimaryKey();
-                                if (!checkedGroups.add(g)) continue;
+                                boolean firstGroup = checkedGroups.add(g);
                                 var list = this.keysByGroup.get(g);
                                 if (list == null) continue;
                                 for (int k = 0, kSize = list.size(); k < kSize; k++) {
                                     var candidateKey = list.get(k);
-                                    if (nativePattern.isInputCandidate(input, candidateKey)) {
-                                        valid.add(candidateKey);
+                                    boolean accepted = nativePattern.isInputCandidate(input, candidateKey);
+                                    if (firstGroup) {
+                                        sim.cacheInputValidity(input, candidateKey, accepted);
+                                        if (accepted) {
+                                            valid.add(candidateKey);
+                                            if (checkNonStandardRem && !taskHasPotentialRem
+                                                && candidateKey instanceof ae2.api.stacks.AEItemKey itemKey
+                                                && (itemKey.getItem().isDamageable()
+                                                    || itemKey.getItem().hasContainerItem(itemKey.toStack()))) {
+                                                taskHasPotentialRem = true;
+                                            }
+                                        }
+                                    }
+                                    if (!candidateKey.equals(p.what()) && accepted
+                                        && input.isValid(candidateKey, this.level)) {
+                                        candList.add(new GenericStack(candidateKey, p.amount()));
                                     }
                                 }
                             }
+                            precomputedCandidates.put(input, candList);
                             if (valid.size() > 1) {
                                 if (matches == null) matches = new ObjectArrayList<>(4);
                                 matches.add(new NativeSubSlotMatch(subTask, primary, valid));
                             }
                         }
+                        if (taskHasPotentialRem) {
+                            if (extraDynamic == null) extraDynamic = new ObjectOpenHashSet<>();
+                            for (var input : subTask.inputs) {
+                                for (var possible : input.possibleInputs()) {
+                                    extraDynamic.add(possible.what());
+                                }
+                            }
+                        }
                     }
-                    return matches;
+                    return new NativeSubProbeResult(matches, extraDynamic, precomputedCandidates);
                 };
-                var matches = CraftingCalculation.isCalculationThread()
+                var probeResult = CraftingCalculation.isCalculationThread()
                     ? CraftingCalculation.runOnMainThread(probe)
                     : probe.get();
-                if (matches != null && !matches.isEmpty()) {
-                    if (this.substitutedKeys == null) this.substitutedKeys = new ObjectOpenHashSet<>();
-                    if (this.substitutingConsumersByKey == null) this.substitutingConsumersByKey = new Object2ObjectOpenHashMap<>();
-                    if (this.substitutingConsumerCounts == null) this.substitutingConsumerCounts = new Object2IntOpenHashMap<>();
-                    for (int i = 0, n = matches.size(); i < n; i++) {
-                        var m = matches.get(i);
-                        for (var k : m.validKeys()) {
-                            this.substitutedKeys.add(k);
-                            var list = this.substitutingConsumersByKey.computeIfAbsent(k, ignored -> new ObjectArrayList<>(2));
-                            if (!list.contains(m.task())) {
-                                list.add(m.task());
-                                this.substitutingConsumerCounts.addTo(k, 1);
-                            }
-                            if (!k.equals(m.primary())) {
-                                if (this.nonPrimarySubstitutedKeys == null) this.nonPrimarySubstitutedKeys = new ObjectOpenHashSet<>();
-                                this.nonPrimarySubstitutedKeys.add(k);
+                if (probeResult != null) {
+                    if (!probeResult.candidates().isEmpty()) {
+                        this.candidates.putAll(probeResult.candidates());
+                    }
+                    if (probeResult.extraDynamicKeys() != null && !probeResult.extraDynamicKeys().isEmpty()) {
+                        if (this.dynamicConsumedKeys == null) this.dynamicConsumedKeys = new ObjectOpenHashSet<>();
+                        this.dynamicConsumedKeys.addAll(probeResult.extraDynamicKeys());
+                    }
+                    var matches = probeResult.matches();
+                    if (matches != null && !matches.isEmpty()) {
+                        if (this.substitutedKeys == null) this.substitutedKeys = new ObjectOpenHashSet<>();
+                        if (this.substitutingConsumersByKey == null) this.substitutingConsumersByKey = new Object2ObjectOpenHashMap<>();
+                        if (this.substitutingConsumerCounts == null) this.substitutingConsumerCounts = new Object2IntOpenHashMap<>();
+                        for (int i = 0, n = matches.size(); i < n; i++) {
+                            var m = matches.get(i);
+                            for (var k : m.validKeys()) {
+                                this.substitutedKeys.add(k);
+                                var list = this.substitutingConsumersByKey.computeIfAbsent(k, ignored -> new ObjectArrayList<>(2));
+                                if (!list.contains(m.task())) {
+                                    list.add(m.task());
+                                    this.substitutingConsumerCounts.addTo(k, 1);
+                                }
+                                if (!k.equals(m.primary())) {
+                                    if (this.nonPrimarySubstitutedKeys == null) this.nonPrimarySubstitutedKeys = new ObjectOpenHashSet<>();
+                                    this.nonPrimarySubstitutedKeys.add(k);
+                                }
                             }
                         }
                     }
@@ -1983,6 +2150,11 @@ final class CraftingCpuReplay {
     }
 
     private record NativeSubSlotMatch(Task task, AEKey primary, ObjectOpenHashSet<AEKey> validKeys) {
+    }
+
+    private record NativeSubProbeResult(@Nullable ObjectArrayList<NativeSubSlotMatch> matches,
+                                        @Nullable ObjectOpenHashSet<AEKey> extraDynamicKeys,
+                                        Reference2ObjectOpenHashMap<IPatternDetails.IInput, ObjectArrayList<GenericStack>> candidates) {
     }
 
     private void initUpstreamOfSubAndZeroNetPairs() {
@@ -2293,16 +2465,17 @@ final class CraftingCpuReplay {
     }
 
     /**
-     * Multi-task safe batching for acyclic native {@link AECraftingPattern}s with standard matching/remainders
-     * and zero returned items on the already-validated grid {@code task.lastAssemblerResult}.
-     * Custom third-party or dynamic {@link IAssemblerPattern}s stay strictly on conservative step-by-step replay.
+     * Multi-task safe batching for acyclic native {@link AECraftingPattern}s with standard ingredient matching
+     * and zero returned items on the already live-validated grid {@code task.lastAssemblerResult}.
+     * Custom third-party or custom-{@code matches()} {@link IAssemblerPattern}s and remainder-returning grids
+     * stay strictly on conservative step-by-step replay.
      */
     private boolean repeatSafeAssemblerBatch(Task task, Taken taken) {
         if (!this.independentCycleBatches || this.recordDispatchOrder || task.remaining <= 0L) return false;
         if (this.seeds.isCyclicPattern(task.pattern)) return false;
         if (task.pattern.getClass() != AECraftingPattern.class) return false;
         var nativePattern = (AECraftingPattern) task.pattern;
-        if (!nativePattern.hasStandardIngredientMatching() || !nativePattern.hasStandardRemainingItems()) return false;
+        if (!nativePattern.hasStandardIngredientMatching()) return false;
         var res = task.lastAssemblerResult;
         if (res == null || !res.returned().isEmpty()) return false;
         if (task.substituting && !taken.exact && hasRemainingProducerForPrimaryInputs(task)) return false;
@@ -2885,24 +3058,77 @@ final class CraftingCpuReplay {
         return task.protectedView;
     }
 
-    // What each planned craft that cannot run lacks for one craft, on the first possible stack of each short input
+    // What each planned craft that cannot run lacks, scaling unproduced acyclic zero-remainder leaf shortages
+    // across task.remaining so lacking() resolves bulk deficits in O(1) replay attempts while keeping cycles,
+    // intermediates, and remainder/tool chains strictly single-craft safe.
     private KeyCounter shortages() {
         var result = KeyCounter.checked();
+        var producedByRemaining = new ObjectOpenHashSet<AEKey>();
+        var producedGroupsByRemaining = new ObjectOpenHashSet<Object>();
+        for (int i = 0, iLimit = this.tasks.size(); i < iLimit; i++) {
+            var t = (Task) this.taskElements[i];
+            if (t.remaining <= 0L) continue;
+            for (int o = 0; o < t.outputCount; o++) {
+                var k = ((GenericStack) t.outputs[o]).what();
+                producedByRemaining.add(k);
+                producedGroupsByRemaining.add(k.getPrimaryKey());
+            }
+            if (t.pattern instanceof IAssemblerPattern) {
+                var rems = this.remainderAllocations.get(t.pattern);
+                if (rems != null) {
+                    for (var k : rems.keySet()) {
+                        producedByRemaining.add(k);
+                        producedGroupsByRemaining.add(k.getPrimaryKey());
+                    }
+                }
+            } else {
+                for (var in : t.inputs) {
+                    for (var p : in.possibleInputs()) {
+                        var rem = in.getRemainingKey(p.what());
+                        if (rem != null) {
+                            producedByRemaining.add(rem);
+                            producedGroupsByRemaining.add(rem.getPrimaryKey());
+                        }
+                    }
+                }
+            }
+        }
+        var claimedForScale = new AEKey2LongMap.OpenHashMap();
         var reserved = this.takenKeys;
         for (int i = 0, iLimit = this.tasks.size(); i < iLimit; i++) {
             var task = ((Task) this.taskElements[i]);
             if (task.remaining <= 0) continue;
+            boolean taskAcyclic = task.remaining > 1L && !this.seeds.isCyclicPattern(task.pattern);
             if (task.assemblerSimulation != null) {
                 var choice = task.assemblerSimulation.select(view(task), true);
                 if (choice != null) {
+                    boolean canScaleTask = taskAcyclic
+                        && choice.returned().isEmpty()
+                        && !this.seeds.hasDefaultRemainders(task.pattern)
+                        && task.pattern.getClass() == AECraftingPattern.class
+                        && ((AECraftingPattern) task.pattern).hasStandardIngredientMatching();
                     choice.consumed().forEach((key, amount) -> {
-                        long shortage = amount - view(task).extract(key, amount, Actionable.SIMULATE);
-                        if (shortage > 0) result.add(key, shortage);
+                        long oneCraftShortage = amount - view(task).extract(key, amount, Actionable.SIMULATE);
+                        if (oneCraftShortage <= 0L) return;
+                        if (canScaleTask && canScaleLeafShortage(task, key, producedByRemaining, producedGroupsByRemaining)) {
+                            long held = view(task).extract(key, Long.MAX_VALUE, Actionable.SIMULATE);
+                            long avail = Math.max(0L, held - claimedForScale.getLong(key));
+                            long totalNeed = KeyAmounts.multiply(key, amount, task.remaining);
+                            long usedAvail = Math.min(totalNeed, avail);
+                            if (usedAvail > 0L) claimedForScale.addTo(key, usedAvail);
+                            long scaled = totalNeed - usedAvail;
+                            if (scaled > 0L) {
+                                result.add(key, scaled);
+                                return;
+                            }
+                        }
+                        result.add(key, oneCraftShortage);
                     });
                     continue;
                 }
             }
             reserved.clear();
+            var unitDeficitPerKey = taskAcyclic ? new AEKey2LongMap.OpenHashMap() : null;
             for (var input : task.inputs) {
                 var possible = input.possibleInputs();
                 if (possible.length == 0) continue;
@@ -2921,11 +3147,86 @@ final class CraftingCpuReplay {
                     if (need <= 0) break;
                 }
                 if (need > 0) {
-                    result.add(possible[0].what(), KeyAmounts.multiply(possible[0].what(), need, possible[0].amount()));
+                    var first = possible[0];
+                    long singleLack = KeyAmounts.multiply(first.what(), need, first.amount());
+                    if (unitDeficitPerKey != null && input.getRemainingKey(first.what()) == null
+                        && !(task.pattern instanceof IAssemblerPattern)
+                        && canScaleLeafShortage(task, first.what(), producedByRemaining, producedGroupsByRemaining)) {
+                        long fullPerCraft = KeyAmounts.multiply(first.what(), input.getMultiplier(), first.amount());
+                        unitDeficitPerKey.addTo(first.what(), fullPerCraft);
+                    } else {
+                        result.add(first.what(), singleLack);
+                    }
+                }
+            }
+            if (unitDeficitPerKey != null && !unitDeficitPerKey.isEmpty()) {
+                for (var it = Object2LongMaps.fastIterator(unitDeficitPerKey); it.hasNext(); ) {
+                    var e = it.next();
+                    var key = e.getKey();
+                    long perCraft = e.getLongValue();
+                    long held = Math.max(0L, this.inventory.getLong(key) - reserved(task, key));
+                    long avail = Math.max(0L, held - claimedForScale.getLong(key));
+                    long totalNeed = KeyAmounts.multiply(key, perCraft, task.remaining);
+                    long usedAvail = Math.min(totalNeed, avail);
+                    if (usedAvail > 0L) claimedForScale.addTo(key, usedAvail);
+                    long scaled = totalNeed - usedAvail;
+                    if (scaled > 0L) result.add(key, scaled);
                 }
             }
         }
         return result;
+    }
+
+    private boolean canScaleLeafShortage(Task task, AEKey key,
+                                         ObjectOpenHashSet<AEKey> producedByRemaining,
+                                         ObjectOpenHashSet<Object> producedGroupsByRemaining) {
+        if (this.seeds.hasSeed(key) || producedByRemaining.contains(key)) {
+            return false;
+        }
+        if (task.substituting) {
+            if (task.pattern.getClass() == AECraftingPattern.class || !(task.pattern instanceof IAssemblerPattern)) {
+                boolean matchedAnySlot = false;
+                for (var input : task.inputs) {
+                    var opts = this.candidates.get(input);
+                    if (opts == null) {
+                        // Fall back conservatively to fuzzy group if slot candidates were not precomputed.
+                        return canScaleFuzzyGroup(key, producedGroupsByRemaining);
+                    }
+                    boolean containsKey = false;
+                    for (int i = 0, n = opts.size(); i < n; i++) {
+                        if (opts.get(i).what().equals(key)) {
+                            containsKey = true;
+                            break;
+                        }
+                    }
+                    if (!containsKey) continue;
+                    matchedAnySlot = true;
+                    for (int i = 0, n = opts.size(); i < n; i++) {
+                        var other = opts.get(i).what();
+                        if (producedByRemaining.contains(other)) return false;
+                        if (!other.equals(key) && this.inventory.getLong(other) > 0L) return false;
+                    }
+                }
+                if (matchedAnySlot) return true;
+            }
+            return canScaleFuzzyGroup(key, producedGroupsByRemaining);
+        }
+        return true;
+    }
+
+    private boolean canScaleFuzzyGroup(AEKey key, ObjectOpenHashSet<Object> producedGroupsByRemaining) {
+        var groupKey = key.getPrimaryKey();
+        if (producedGroupsByRemaining.contains(groupKey)) return false;
+        var group = this.keysByGroup.get(groupKey);
+        if (group != null) {
+            for (int i = 0, n = group.size(); i < n; i++) {
+                var other = group.get(i);
+                if (!other.equals(key) && this.inventory.getLong(other) > 0L) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     // The possible stacks of an input in order, each followed by the other keys of its fuzzy group it accepts

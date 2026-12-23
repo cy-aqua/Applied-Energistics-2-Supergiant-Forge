@@ -43,6 +43,7 @@ public final class CraftingSeedReservations {
     private final ObjectArrayList<IPatternDetails> orderedPatterns;
     private final int[] resourceComponents;
     private final ObjectOpenHashSet<IPatternDetails> singlePatternCycles = new ObjectOpenHashSet<>();
+    private final ObjectOpenHashSet<IPatternDetails> patternsWithDefaultRemainders = new ObjectOpenHashSet<>();
     private final @Nullable ExactClaims assemblerExactClaims;
 
     public CraftingSeedReservations(Collection<IPatternDetails> patterns, ToLongFunction<IPatternDetails> remaining) {
@@ -67,6 +68,7 @@ public final class CraftingSeedReservations {
             for (var output : CraftingCpuReplay.read(pattern, pattern::getOutputs)) edges.get(material(materials, edges, output.what())).add(i);
             var returned = returnedInputs(pattern);
             returns.add(returned);
+            if (!returned.isEmpty()) this.patternsWithDefaultRemainders.add(pattern);
             for (var key : returned.keySet()) edges.get(material(materials, edges, key)).add(i);
             for (var input : CraftingCpuReplay.replayInputs(pattern)) {
                 for (var possible : input.possibleInputs()) {
@@ -380,6 +382,14 @@ public final class CraftingSeedReservations {
 
     boolean hasCycles() {
         return !this.seeds.isEmpty();
+    }
+
+    boolean hasSeed(AEKey key) {
+        return this.seeds.containsKey(key);
+    }
+
+    boolean hasDefaultRemainders(IPatternDetails pattern) {
+        return this.patternsWithDefaultRemainders.contains(pattern);
     }
 
     boolean isCyclicPattern(IPatternDetails pattern) {

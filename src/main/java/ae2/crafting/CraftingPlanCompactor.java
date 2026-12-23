@@ -140,7 +140,8 @@ final class CraftingPlanCompactor {
             if (covered != null) return covered;
         }
         boolean allowCompactWithMissing = !plan.missingItems().isEmpty() && hasFlexibleOrCyclicPatterns(plan);
-        if (!craftableMissing && !allowCompactWithMissing && CraftingCpuReplay.runs(plan, calculation)) {
+        boolean checkedPlanRuns = !craftableMissing && !allowCompactWithMissing;
+        if (checkedPlanRuns && CraftingCpuReplay.runs(plan, calculation)) {
             return plan;
         }
         AELog.crafting("Repairing a crafting plan for %s the crafting CPU could not run", plan.finalOutput());
@@ -154,8 +155,9 @@ final class CraftingPlanCompactor {
                 && failure.getMessageKey() == PlayerMessages.CraftingTooLong) throw failure;
             compacted = plan;
         }
-        if (compacted != plan && CraftingCpuReplay.runs(compacted, calculation)) {
-            if (!plan.missingItems().isEmpty() && total(compacted.missingItems()) > total(plan.missingItems())
+        if ((compacted != plan || !checkedPlanRuns) && CraftingCpuReplay.runs(compacted, calculation)) {
+            if (compacted != plan && !plan.missingItems().isEmpty()
+                && total(compacted.missingItems()) > total(plan.missingItems())
                 && CraftingCpuReplay.runs(plan, calculation)) {
                 return plan;
             }
@@ -955,6 +957,10 @@ final class CraftingPlanCompactor {
         final IntHeapPriorityQueue queue = new IntHeapPriorityQueue((a, b) -> Integer.compare(rankOf(a), rankOf(b)));
         final BitSet queued = new BitSet();
         final IntArrayList touched = new IntArrayList();
+        long[] lastDeficit = new long[this.balance.length];
+        Arrays.fill(lastDeficit, Long.MAX_VALUE);
+        int[] nonShrinkingVisits = new int[this.balance.length];
+        final int nonShrinkingLimit = limits.length + 2;
         for (int key = 0; key < initial.length; key++) {
             if (initial[key] < 0) {
                 queue.enqueue(key);
@@ -978,6 +984,8 @@ final class CraftingPlanCompactor {
                     if (!allocate(slot, crafts, touched)) return null;
                 }
                 pending.clear();
+                Arrays.fill(lastDeficit, Long.MAX_VALUE);
+                Arrays.fill(nonShrinkingVisits, 0);
                 for (int i = 0, iLimit = touched.size(); i < iLimit; i++) {
                     final int other = touched.getInt(i);
                     if (this.balance[other] < 0 && !queued.get(other)) {
@@ -989,6 +997,24 @@ final class CraftingPlanCompactor {
             }
             final int key = queue.dequeueInt();
             queued.clear(key);
+            if (this.balance[key] < 0) {
+                if (key >= lastDeficit.length) {
+                    int prevLen = lastDeficit.length;
+                    lastDeficit = Arrays.copyOf(lastDeficit, this.balance.length);
+                    Arrays.fill(lastDeficit, prevLen, lastDeficit.length, Long.MAX_VALUE);
+                    nonShrinkingVisits = Arrays.copyOf(nonShrinkingVisits, this.balance.length);
+                }
+                long cur = this.balance[key];
+                if (cur <= lastDeficit[key]) {
+                    if (++nonShrinkingVisits[key] > nonShrinkingLimit) {
+                        // Zero-net or losing cycle: every DAG consumer has already fired and deficit is not shrinking.
+                        return null;
+                    }
+                } else {
+                    nonShrinkingVisits[key] = 0;
+                }
+                lastDeficit[key] = cur;
+            }
 
             var makers = this.producers.get(key);
             Object[] producers = makers.elements();

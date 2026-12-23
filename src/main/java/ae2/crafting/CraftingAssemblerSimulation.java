@@ -41,6 +41,9 @@ public final class CraftingAssemblerSimulation {
     interface IndexedInventory extends ICraftingInventory {}
 
     private static final int CACHE_SIZE = 256;
+    // GregTech-style meta items (e.g. meta_plate, mte, cable) can have hundreds of variants in one fuzzy group
+    // across up to 9 slots; keep per-calculation input-validity cache large enough to avoid LRU thrashing.
+    private static final int VALID_CACHE_SIZE = 16_384;
     private static final int MAX_GRID_CHOICES = 65_536;
     // Bound internal nodes as well as leaves. A branch can reject every candidate before its first grid.
     private static final int MAX_SEARCH_STEPS = 4_194_304;
@@ -161,9 +164,9 @@ public final class CraftingAssemblerSimulation {
     private final IAssemblerPattern pattern;
     private final World level;
     private final @Nullable CraftingCalculation ownerCalculation;
-    private final Map<List<List<GenericStack>>, Evaluation> results = boundedCache();
-    private final Map<Validity, Boolean> valid = boundedCache();
-    private final Map<Selection, SelectionOutcome> selections = boundedCache();
+    private final Map<List<List<GenericStack>>, Evaluation> results = boundedCache(CACHE_SIZE);
+    private final Map<Validity, Boolean> valid = boundedCache(VALID_CACHE_SIZE);
+    private final Map<Selection, SelectionOutcome> selections = boundedCache(CACHE_SIZE);
     private final Map<Selection, ResumableGridSearch> suspendedPlanningSearches = new Object2ObjectLinkedOpenHashMap<>(0);
     private long planningSlicePauseCount;
     private long planningSliceResumeCount;
@@ -487,15 +490,19 @@ public final class CraftingAssemblerSimulation {
         return result(outcome.bestInputs(), (Evaluation) outcome.bestEvaluation());
     }
 
-    private static <K, V> Map<K, V> boundedCache() {
+    private static <K, V> Map<K, V> boundedCache(int maxSize) {
         return new Object2ObjectLinkedOpenHashMap<>(0) {
             @Override
             public V put(K key, V value) {
                 V previous = putAndMoveToLast(key, value);
-                if (size() > CACHE_SIZE) removeFirst();
+                if (size() > maxSize) removeFirst();
                 return previous;
             }
         };
+    }
+
+    void cacheInputValidity(IPatternDetails.IInput input, AEKey key, boolean accepted) {
+        this.valid.put(new Validity(input, key), accepted);
     }
 
     @Nullable Result select(ICraftingInventory inventory, boolean allowMissing) {
