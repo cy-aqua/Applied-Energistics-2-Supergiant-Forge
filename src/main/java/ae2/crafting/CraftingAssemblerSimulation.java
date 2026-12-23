@@ -502,6 +502,17 @@ public final class CraftingAssemblerSimulation {
         return select(inventory, allowMissing, null);
     }
 
+    static boolean isIndexedInventory(ICraftingInventory inventory) {
+        if (inventory instanceof IndexedInventory
+            || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class) {
+            return true;
+        }
+        if (inventory.getClass() == ae2.crafting.inv.ChildCraftingSimulationState.class) {
+            return ((ae2.crafting.inv.ChildCraftingSimulationState) inventory).isNetworkBacked();
+        }
+        return false;
+    }
+
     @Nullable Result select(ICraftingInventory inventory, boolean allowMissing,
                             @Nullable List<GenericStack> craftableInputs) {
         var prof = CraftingReplayProfile.current();
@@ -510,8 +521,7 @@ public final class CraftingAssemblerSimulation {
         try {
             if (CraftingCalculation.isCalculationThread()) {
                 // Even reading a third-party input descriptor may execute world-dependent code.
-                if (pattern.getClass() == AECraftingPattern.class && (inventory instanceof IndexedInventory
-                    || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class)) {
+                if (pattern.getClass() == AECraftingPattern.class && isIndexedInventory(inventory)) {
                     var probe = trySelectCached(inventory, allowMissing, craftableInputs);
                     if (probe != CACHE_MISS) {
                         if (prof != null) prof.assemblerCacheHits.incrementAndGet();
@@ -719,8 +729,7 @@ public final class CraftingAssemblerSimulation {
             var declared = input.possibleInputs();
             var exact = pattern instanceof AECraftingPattern nativePattern
                 ? nativePattern.exactCandidate(input) : null;
-            if (exact != null && (inventory instanceof IndexedInventory
-                || inventory.getClass() == ae2.crafting.inv.NetworkCraftingSimulationState.class)) {
+            if (exact != null && isIndexedInventory(inventory)) {
                 var key = exact.what();
                 if (!available.containsKey(key)) {
                     available.put(key, inventory.extract(key, capacity, Actionable.SIMULATE));

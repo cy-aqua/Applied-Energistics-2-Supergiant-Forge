@@ -49,4 +49,17 @@ public class ChildCraftingSimulationState extends CraftingSimulationState {
             super.cacheFuzzyParent(what);
         }
     }
+
+    /**
+     * Returns true iff this exact built-in state and every exact built-in parent terminates at a
+     * calculation-local {@link NetworkCraftingSimulationState}, so simulation reads never invoke
+     * external world-dependent inventory callbacks.
+     */
+    public boolean isNetworkBacked() {
+        ICraftingInventory cursor = this;
+        while (cursor.getClass() == ChildCraftingSimulationState.class) {
+            cursor = ((ChildCraftingSimulationState) cursor).parent;
+        }
+        return cursor.getClass() == NetworkCraftingSimulationState.class;
+    }
 }
