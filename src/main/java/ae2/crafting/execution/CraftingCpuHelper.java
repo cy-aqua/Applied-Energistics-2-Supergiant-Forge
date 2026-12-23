@@ -38,6 +38,7 @@ import net.minecraft.world.World;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.UUID;
@@ -120,9 +121,22 @@ public class CraftingCpuHelper {
         KeyCounter expectedOutputs,
         KeyCounter expectedContainerItems,
         int multiplier) {
+        return extractPatternInputs(details, sourceInv, level, expectedOutputs, expectedContainerItems, multiplier, null);
+    }
+
+    @Nullable
+    public static KeyCounter @Nullable [] extractPatternInputs(
+        IPatternDetails details,
+        ICraftingInventory sourceInv,
+        World level,
+        KeyCounter expectedOutputs,
+        KeyCounter expectedContainerItems,
+        int multiplier,
+        @Nullable List<List<GenericStack>> preferredSlotInputs) {
 
         if (details instanceof IAssemblerPattern assembler) {
-            return CraftingAssemblerSimulation.extractInputs(assembler, sourceInv, level, expectedOutputs, expectedContainerItems, multiplier);
+            return CraftingAssemblerSimulation.extractInputs(assembler, sourceInv, level, expectedOutputs,
+                expectedContainerItems, multiplier, preferredSlotInputs);
         }
 
         // Extract inputs into the container.
@@ -136,6 +150,9 @@ public class CraftingCpuHelper {
             // Extraction can remove the last stack of a key and rehash the backing fuzzy inventory index.
             // Finish traversing that index before mutating it, including unsuccessful partial extractions.
             var templates = new ObjectArrayList<>(getValidItemTemplates(sourceInv, inputs[x], level).iterator());
+            if (preferredSlotInputs != null && x < preferredSlotInputs.size() && templates.size() > 1) {
+                prioritizePreferredTemplates(templates, preferredSlotInputs.get(x));
+            }
             Object[] elements = templates.elements();
             for (int i = 0, size = templates.size(); i < size; i++) {
                 var template = (InputTemplate) elements[i];
@@ -178,19 +195,48 @@ public class CraftingCpuHelper {
         return inputHolder;
     }
 
+    private static void prioritizePreferredTemplates(ObjectArrayList<InputTemplate> templates,
+                                                     List<GenericStack> preferredStacks) {
+        if (preferredStacks == null || preferredStacks.isEmpty()) return;
+        int writeIdx = 0;
+        int size = templates.size();
+        for (int p = 0, pSize = preferredStacks.size(); p < pSize && writeIdx < size; p++) {
+            var prefKey = preferredStacks.get(p).what();
+            for (int i = writeIdx; i < size; i++) {
+                if (templates.get(i).key().equals(prefKey)) {
+                    if (i != writeIdx) {
+                        var moved = templates.get(i);
+                        for (int j = i; j > writeIdx; j--) {
+                            templates.set(j, templates.get(j - 1));
+                        }
+                        templates.set(writeIdx, moved);
+                    }
+                    writeIdx++;
+                    break;
+                }
+            }
+        }
+    }
+
     public static int getMaxExtractablePatternMultiplier(IPatternDetails details, ICraftingInventory sourceInv,
                                                          World level, int maxMultiplier) {
+        return getMaxExtractablePatternMultiplier(details, sourceInv, level, maxMultiplier, null);
+    }
+
+    public static int getMaxExtractablePatternMultiplier(IPatternDetails details, ICraftingInventory sourceInv,
+                                                         World level, int maxMultiplier,
+                                                         @Nullable List<List<GenericStack>> preferredSlotInputs) {
         if (maxMultiplier <= 0) {
             return 0;
         }
 
-        if (!canExtractPatternInputs(details, sourceInv, level, 1)) {
+        if (!canExtractPatternInputs(details, sourceInv, level, 1, preferredSlotInputs)) {
             return 0;
         }
         if (maxMultiplier == 1) {
             return 1;
         }
-        if (canExtractPatternInputs(details, sourceInv, level, maxMultiplier)) {
+        if (canExtractPatternInputs(details, sourceInv, level, maxMultiplier, preferredSlotInputs)) {
             return maxMultiplier;
         }
 
@@ -198,7 +244,7 @@ public class CraftingCpuHelper {
         int high = maxMultiplier;
         while (low + 1 < high) {
             int mid = low + (high - low) / 2;
-            if (canExtractPatternInputs(details, sourceInv, level, mid)) {
+            if (canExtractPatternInputs(details, sourceInv, level, mid, preferredSlotInputs)) {
                 low = mid;
             } else {
                 high = mid;
@@ -208,14 +254,23 @@ public class CraftingCpuHelper {
     }
 
     private static boolean canExtractPatternInputs(IPatternDetails details, ICraftingInventory sourceInv,
-                                                   World level, int multiplier) {
+                                                   World level, int multiplier,
+                                                   @Nullable List<List<GenericStack>> preferredSlotInputs) {
         var simulatedInv = new SimulatedExtractionInventory(sourceInv);
         if (details instanceof IAssemblerPattern assembler) {
-            return CraftingAssemblerSimulation.extractInputs(assembler, simulatedInv, level, new KeyCounter(), new KeyCounter(), multiplier) != null;
+            return CraftingAssemblerSimulation.extractInputs(assembler, simulatedInv, level, new KeyCounter(),
+                new KeyCounter(), multiplier, preferredSlotInputs) != null;
         }
-        for (var input : details.getInputs()) {
+        var inputs = details.getInputs();
+        for (int x = 0; x < inputs.length; x++) {
+            var input = inputs[x];
             long remainingMultiplier = input.getMultiplier() * multiplier;
-            for (var template : getValidItemTemplates(simulatedInv, input, level)) {
+            var templates = new ObjectArrayList<>(getValidItemTemplates(simulatedInv, input, level).iterator());
+            if (preferredSlotInputs != null && x < preferredSlotInputs.size() && templates.size() > 1) {
+                prioritizePreferredTemplates(templates, preferredSlotInputs.get(x));
+            }
+            for (int i = 0, size = templates.size(); i < size; i++) {
+                var template = templates.get(i);
                 long extracted = extractTemplates(simulatedInv, template, remainingMultiplier);
                 if (extracted <= 0) {
                     continue;

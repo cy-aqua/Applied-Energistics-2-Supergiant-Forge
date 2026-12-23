@@ -28,8 +28,11 @@ import ae2.api.stacks.AEItemKey;
 import ae2.api.stacks.AEKey;
 import ae2.api.stacks.GenericStack;
 import ae2.api.stacks.KeyCounter;
+import ae2.crafting.AllocationPlan;
+import ae2.crafting.BatchCraftingPlan;
 import ae2.crafting.CraftingDispatchOrder;
 import ae2.crafting.CraftingLink;
+import ae2.crafting.CraftingPlan;
 import ae2.crafting.CraftingSeedReservations;
 import ae2.crafting.TemporaryProviderCarrier;
 import ae2.crafting.TemporaryPseudoCraftingProvider;
@@ -99,6 +102,7 @@ public class ExecutingCraftingJob {
     boolean subscribed;
     private CraftingSeedReservations seedReservations;
     private CraftingDispatchOrder dispatchOrder;
+    private AllocationPlan allocationPlan = AllocationPlan.EMPTY;
 
     ExecutingCraftingJob(ICraftingPlan plan, CraftingDifferenceListener postCraftingDifference, CraftingLink link,
                          @Nullable Integer playerId, KeyCounter remainingMissingItems, CraftingJobOptions options) {
@@ -123,6 +127,11 @@ public class ExecutingCraftingJob {
         addTasks(plan);
         var order = CraftingDispatchOrder.forPlan(plan);
         if (!order.isEmpty()) this.dispatchOrder = new CraftingDispatchOrder(order);
+        if (plan instanceof CraftingPlan concrete) {
+            this.allocationPlan = concrete.allocationPlan();
+        } else if (plan instanceof BatchCraftingPlan batch) {
+            this.allocationPlan = batch.allocationPlan();
+        }
         this.link = link;
         this.playerId = playerId;
         this.suspended = false;
@@ -215,6 +224,15 @@ public class ExecutingCraftingJob {
 
     void acceptedDispatch(IPatternDetails pattern, int count) {
         if (this.dispatchOrder != null) this.dispatchOrder.accepted(pattern, count);
+    }
+
+    AllocationPlan allocationPlan() {
+        return this.allocationPlan;
+    }
+
+    @Nullable
+    List<List<GenericStack>> preferredSlotInputs(IPatternDetails pattern) {
+        return this.allocationPlan.preferredSlotInputs(pattern);
     }
 
     void addMissingItems(KeyCounter remainingMissingItems) {

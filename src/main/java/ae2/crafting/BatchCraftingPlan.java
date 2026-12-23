@@ -55,6 +55,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
     private final List<ICraftingProvider> temporaryProviders;
     private final List<GenericStack> batchTargets;
     private final List<CraftingDispatchOrder.Batch> dispatchOrder;
+    private final AllocationPlan allocationPlan;
     private final CraftingPlanDisplaySource display;
 
     private BatchCraftingPlan(GenericStack finalOutput, long bytes, boolean simulation, boolean multiplePaths,
@@ -62,7 +63,9 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
                               long intermediateFinalOutputAmount,
                               Object2LongMap<IPatternDetails> patternTimes,
                               List<ICraftingProvider> temporaryProviders, List<GenericStack> batchTargets,
-                              List<CraftingDispatchOrder.Batch> dispatchOrder, CraftingPlanDisplaySource display) {
+                              List<CraftingDispatchOrder.Batch> dispatchOrder,
+                              AllocationPlan allocationPlan,
+                              CraftingPlanDisplaySource display) {
         this.finalOutput = finalOutput;
         this.bytes = bytes;
         this.simulation = simulation;
@@ -75,6 +78,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
         this.temporaryProviders = temporaryProviders;
         this.batchTargets = batchTargets;
         this.dispatchOrder = dispatchOrder;
+        this.allocationPlan = allocationPlan == null ? AllocationPlan.EMPTY : allocationPlan;
         this.display = display;
     }
 
@@ -110,6 +114,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
         var batch = new BatchCraftingPlan(output, plan.bytes(), plan.simulation(), plan.multiplePaths(),
             plan.usedItems(), plan.emittedItems(), plan.missingItems(), intermediate, tasks, List.of(provider), targets,
             replaceRoot(plan.dispatchOrder(), root, placeholder),
+            plan.allocationPlan(),
             () -> plan.requestDisplayTree().thenApply(tree -> displayRoot(tree, root, placeholder)));
         CraftingCalculation.validateAmounts(batch);
         return batch;
@@ -216,7 +221,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
 
         var combined = new BatchCraftingPlan(finalOutput, bytes, !missingItems.isEmpty(), multiplePaths, usedItems,
             emittedItems, missingItems, intermediateFinalOutputAmount, patternTimes, providers, List.copyOf(targets),
-            combinedOrder(plans, providers), () -> combinedTree(finalOutput, missingItems, plans));
+            combinedOrder(plans, providers), AllocationPlan.EMPTY, () -> combinedTree(finalOutput, missingItems, plans));
         CraftingCalculation.validateAmounts(combined);
         return combined;
     }
@@ -231,6 +236,10 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
 
     public List<CraftingDispatchOrder.Batch> dispatchOrder() {
         return this.dispatchOrder;
+    }
+
+    public AllocationPlan allocationPlan() {
+        return this.allocationPlan;
     }
 
     private static List<CraftingDispatchOrder.Batch> combinedOrder(List<ICraftingPlan> plans,

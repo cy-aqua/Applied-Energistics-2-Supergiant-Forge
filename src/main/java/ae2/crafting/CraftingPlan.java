@@ -60,6 +60,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
     private @Nullable KeyCounter requiredItems;
     private KeyCounter recursiveReserveTargets;
     private List<CraftingDispatchOrder.Batch> dispatchOrder = List.of();
+    private AllocationPlan allocationPlan = AllocationPlan.EMPTY;
     private @Nullable CompiledCraftingGraph.Attempt indexedOutputAmounts;
 
     @Nullable CraftBranchFailure unavailableReason(AEKey what) {
@@ -133,6 +134,14 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
         return this.dispatchOrder;
     }
 
+    void recordAllocationPlan(AllocationPlan allocationPlan) {
+        this.allocationPlan = allocationPlan == null ? AllocationPlan.EMPTY : allocationPlan;
+    }
+
+    public AllocationPlan allocationPlan() {
+        return this.allocationPlan;
+    }
+
     void recordRemainderAllocations(Map<IPatternDetails, KeyCounter> allocations) {
         this.remainderAllocations = allocations;
     }
@@ -187,6 +196,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
         if (patternTimes.equals(this.patternTimes)) {
             result.inputAllocations = this.inputAllocations;
             result.remainderAllocations = this.remainderAllocations;
+            result.allocationPlan = this.allocationPlan;
         }
         return result;
     }

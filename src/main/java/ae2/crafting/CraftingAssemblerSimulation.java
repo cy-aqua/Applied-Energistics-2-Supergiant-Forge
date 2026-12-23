@@ -16,6 +16,7 @@ import ae2.crafting.inv.ICraftingInventory;
 import ae2.crafting.pattern.AECraftingPattern;
 import ae2.util.CollectionLoops;
 import com.google.common.math.LongMath;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
@@ -88,6 +89,7 @@ public final class CraftingAssemblerSimulation {
     private final Map<Validity, Boolean> valid = boundedCache();
     private final Map<Selection, SelectionOutcome> selections = boundedCache();
     private @Nullable SelectionFailure lastFailure;
+    private @Nullable ResumableGridSearch.Status lastSearchStatus;
     private @Nullable Grid scratch;
     private boolean defaultEvaluated;
     private @Nullable Evaluation defaultEvaluation;
@@ -122,6 +124,17 @@ public final class CraftingAssemblerSimulation {
     public static KeyCounter @Nullable [] extractInputs(IAssemblerPattern assembler, ICraftingInventory source,
                                                         World level, KeyCounter outputs, KeyCounter containers,
                                                         int multiplier) {
+        return extractInputs(assembler, source, level, outputs, containers, multiplier, null);
+    }
+
+    /**
+     * CPU execution bridge honoring bound slot inputs from an {@link AllocationPlan} when still valid in live stock,
+     * falling back to full grid search on stock drift or recipe rejection.
+     */
+    public static KeyCounter @Nullable [] extractInputs(IAssemblerPattern assembler, ICraftingInventory source,
+                                                        World level, KeyCounter outputs, KeyCounter containers,
+                                                        int multiplier,
+                                                        @Nullable List<List<GenericStack>> preferredSlotInputs) {
         if (multiplier <= 0) return null;
         var window = DISPATCH.get();
         if (window != null && window.expired()) return null;
@@ -142,7 +155,13 @@ public final class CraftingAssemblerSimulation {
                 return source.findFuzzyTemplates(key);
             }
         };
-        var choice = simulation.select(scaled, false);
+        Result choice = null;
+        if (preferredSlotInputs != null) {
+            choice = simulation.tryEvaluatePreferred(scaled, preferredSlotInputs, window);
+        }
+        if (choice == null && (window == null || !window.expired())) {
+            choice = simulation.select(scaled, false);
+        }
         if (choice == null || window != null && window.expired()) return null;
         var table = new KeyCounter[assembler.getInputs().length];
         for (int i = 0; i < table.length; i++) {
@@ -162,6 +181,193 @@ public final class CraftingAssemblerSimulation {
             outputs.add(output.what(),
                 KeyAmounts.multiply(output.what(), output.amount(), multiplier));
         return table;
+    }
+
+    private @Nullable Result tryEvaluatePreferred(ICraftingInventory scaled,
+                                                  List<List<GenericStack>> preferredSlotInputs,
+                                                  @Nullable DispatchWindow window) {
+        var inputs = pattern.getInputs();
+        if (preferredSlotInputs.size() != inputs.length) return null;
+        var needed = KeyCounter.checked();
+        for (int i = 0; i < inputs.length; i++) {
+            var bag = preferredSlotInputs.get(i);
+            if (bag == null || bag.isEmpty()) return null;
+            for (int j = 0, m = bag.size(); j < m; j++) {
+                var stack = bag.get(j);
+                if (stack == null || stack.amount() <= 0L) return null;
+                if (!accepts(inputs[i], stack.what())) return null;
+                needed.add(stack.what(), stack.amount());
+            }
+        }
+        for (var entry : needed) {
+            if (scaled.extract(entry.getKey(), entry.getLongValue(), Actionable.SIMULATE) < entry.getLongValue()) {
+                return null;
+            }
+        }
+        var evaluated = evaluate(preferredSlotInputs);
+        if (window != null && window.expired()) {
+            results.clear();
+            window.deferred = true;
+            return null;
+        }
+        return evaluated.returned() == null ? null : result(preferredSlotInputs, evaluated);
+    }
+
+    @Nullable ResumableGridSearch.Status lastSearchStatus() {
+        return lastSearchStatus;
+    }
+
+    private boolean canEarlyStopWithoutRemainders(List<List<GenericStack>> choices) {
+        if (pattern.getClass() != AECraftingPattern.class) return false;
+        var nativePattern = (AECraftingPattern) pattern;
+        if (!nativePattern.hasStandardIngredientMatching() || !nativePattern.hasStandardRemainingItems()) return false;
+        for (int i = 0, n = choices.size(); i < n; i++) {
+            var slotChoices = choices.get(i);
+            for (int j = 0, m = slotChoices.size(); j < m; j++) {
+                var key = slotChoices.get(j).what();
+                if (!(key instanceof AEItemKey item)) return false;
+                if (item.getItem().hasContainerItem(item.toStack())) return false;
+            }
+        }
+        return true;
+    }
+
+    private static long hashAvailable(AEKey2LongMap available) {
+        long xor = 0L;
+        long sum = 0L;
+        int count = 0;
+        for (var iter = Object2LongMaps.fastIterator(available); iter.hasNext(); ) {
+            var entry = iter.next();
+            long amt = entry.getLongValue();
+            if (amt <= 0L) continue;
+            long h = mix64(((long) entry.getKey().hashCode() << 32) ^ (amt * 0x9E3779B97F4A7C15L));
+            xor ^= h;
+            sum += h;
+            count++;
+        }
+        return mix64(xor ^ Long.rotateLeft(sum, 17) ^ ((long) count * 0xBF58476D1CE4E5B9L));
+    }
+
+    private static long mix64(long z) {
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
+    }
+
+    private ResumableGridSearch.GridEvaluator gridEvaluator() {
+        return new ResumableGridSearch.GridEvaluator() {
+            @Override
+            public Object evaluate(List<List<GenericStack>> gridInputs) {
+                return CraftingAssemblerSimulation.this.evaluate(gridInputs);
+            }
+
+            @Override
+            public boolean isAccepted(Object evaluation) {
+                return ((Evaluation) evaluation).returned() != null;
+            }
+
+            @Override
+            public long reusableCount(Object evaluation) {
+                return ((Evaluation) evaluation).reusable();
+            }
+
+            @Override
+            public void clearTentativeCache() {
+                results.clear();
+            }
+        };
+    }
+
+    /**
+     * Package-private resumable search builder so callers and tests can pause/resume across slices
+     * and validate {@link PlanVersionToken} invalidation and rollback directly.
+     */
+    @Nullable ResumableGridSearch createResumableSearch(ICraftingInventory inventory, boolean allowMissing,
+                                                        @Nullable List<GenericStack> craftableInputs,
+                                                        PlanVersionToken token) {
+        var inputs = pattern.getInputs();
+        long capacity = 0;
+        for (var input : inputs) {
+            long largest = 0;
+            for (var possible : input.possibleInputs()) largest = Math.max(largest, possible.amount());
+            capacity = LongMath.saturatedAdd(capacity, LongMath.saturatedMultiply(largest, input.getMultiplier()));
+        }
+        var available = new AEKey2LongMap.OpenHashMap();
+        var choices = new ObjectArrayList<List<GenericStack>>(inputs.length);
+        long combinations = 1;
+        for (int slot = 0, inputCount = inputs.length; slot < inputCount; slot++) {
+            var input = inputs[slot];
+            var options = new ObjectArrayList<GenericStack>();
+            var seen = new ObjectOpenHashSet<GenericStack>();
+            var declared = input.possibleInputs();
+            for (int p = 0; p < declared.length; p++) {
+                var possible = declared[p];
+                if (p > 0 && possible.equals(declared[0])) continue;
+                for (var key : inventory.findFuzzyTemplates(possible.what())) {
+                    if (!available.containsKey(key)) {
+                        available.put(key, inventory.extract(key, capacity, Actionable.SIMULATE));
+                    }
+                    if (available.getLong(key) < possible.amount()) continue;
+                    var option = new GenericStack(key, possible.amount());
+                    if (seen.add(option) && accepts(input, key)) options.add(option);
+                }
+            }
+            if (options.size() > 1) {
+                options.sort(Comparator.comparingInt(o -> o.what() instanceof AEItemKey item && item.getItem().isDamageable()
+                    ? item.getFuzzySearchValue() : 0));
+            }
+            if (allowMissing && declared.length > 0) {
+                var first = declared[0];
+                var replacement = craftableInputs == null ? null : craftableInputs.get(slot);
+                if (replacement != null) {
+                    if (!available.containsKey(replacement.what())) {
+                        available.put(replacement.what(), inventory.extract(replacement.what(), capacity, Actionable.SIMULATE));
+                    }
+                    if (!options.contains(replacement)) options.add(replacement);
+                }
+                if (!available.containsKey(first.what())) {
+                    available.put(first.what(), inventory.extract(first.what(), capacity, Actionable.SIMULATE));
+                }
+                if (!options.contains(first)) options.add(first);
+            }
+            if (options.isEmpty()) return null;
+            choices.add(options);
+            if (combinations <= MAX_GRID_CHOICES) combinations *= options.size();
+        }
+        var order = new Integer[inputs.length];
+        for (int i = 0; i < order.length; i++) order[i] = i;
+        Arrays.sort(order, Comparator.comparingInt(i -> choices.get(i).size()));
+        return new ResumableGridSearch(token, available, inputs, choices, order, allowMissing, craftableInputs,
+            combinations > MAX_GRID_CHOICES && pattern instanceof AECraftingPattern,
+            canEarlyStopWithoutRemainders(choices), MAX_GRID_CHOICES, stepLimit);
+    }
+
+    ResumableGridSearch.Outcome stepResumableSearch(ResumableGridSearch search, PlanVersionToken currentToken,
+                                                    long sliceTimeBudgetNanos, int sliceStepBudget) {
+        var calc = this.ownerCalculation;
+        var dispatch = calc == null ? DISPATCH.get() : null;
+        ResumableGridSearch.StopCheck stopCheck = new ResumableGridSearch.StopCheck() {
+            @Override
+            public boolean isCancelled() {
+                return calc != null && calc.isCancelledForSearch();
+            }
+
+            @Override
+            public boolean isExpired() {
+                return (calc != null && calc.isTimeLimitExceeded()) || (dispatch != null && dispatch.expired());
+            }
+        };
+        var outcome = search.resume(currentToken, sliceTimeBudgetNanos, sliceStepBudget, gridEvaluator(), stopCheck);
+        this.lastSearchStatus = outcome.status();
+        return outcome;
+    }
+
+    @Nullable Result finalizeResumableOutcome(ResumableGridSearch.Outcome outcome) {
+        if (outcome.status() != ResumableGridSearch.Status.SOLVED || outcome.bestInputs() == null
+            || outcome.bestEvaluation() == null) {
+            return null;
+        }
+        return result(outcome.bestInputs(), (Evaluation) outcome.bestEvaluation());
     }
 
     private static <K, V> Map<K, V> boundedCache() {
@@ -397,34 +603,61 @@ public final class CraftingAssemblerSimulation {
             }
             budgetNanos = budgetNanos > 0L ? Math.min(budgetNanos, calcRem) : calcRem;
         }
-        var search = new Search(available, inputs, choices, order, allowMissing, craftableInputs, budgetNanos, calc);
-        try {
-            if (combinations > MAX_GRID_CHOICES && pattern instanceof AECraftingPattern) {
-                search.visitDeclaredFirst();
-            } else {
-                search.visit(0, 0);
+        var search = new ResumableGridSearch(
+            PlanVersionToken.of(calc != null ? calc.getNetworkRevision() : 0L,
+                System.identityHashCode(pattern), hashAvailable(available), 0L),
+            available, inputs, choices, order, allowMissing, craftableInputs,
+            combinations > MAX_GRID_CHOICES && pattern instanceof AECraftingPattern,
+            canEarlyStopWithoutRemainders(choices), MAX_GRID_CHOICES, stepLimit);
+        var dispatch = calc == null ? DISPATCH.get() : null;
+        var stopCheck = new ResumableGridSearch.StopCheck() {
+            @Override
+            public boolean isCancelled() {
+                return calc != null && calc.isCancelledForSearch();
             }
-            // A single external callback cannot be preempted and may have consumed the entire budget.
-            search.checkDeadline();
-        } finally {
-            if (search.exhausted) {
-                // evaluate() memoizes individual grids during traversal, including the tentative best.
-                results.clear();
-                if (search.dispatch != null) search.dispatch.deferred = true;
+
+            @Override
+            public boolean isExpired() {
+                return (calc != null && calc.isTimeLimitExceeded()) || (dispatch != null && dispatch.expired());
             }
+        };
+        var outcome = search.resume(search.versionToken(), budgetNanos, 0, gridEvaluator(), stopCheck);
+        this.lastSearchStatus = outcome.status();
+        if (outcome.status() == ResumableGridSearch.Status.CALLBACK_ERROR) {
+            results.clear();
+            if (dispatch != null) dispatch.deferred = true;
+            throw outcome.callbackError();
         }
-        if (search.exhausted && calc != null) {
-            throw calc.selectionLimitExceeded();
+        if (outcome.status() == ResumableGridSearch.Status.INCOMPLETE) {
+            results.clear();
+            if (dispatch != null) dispatch.deferred = true;
+            if (calc != null) {
+                throw calc.selectionLimitExceeded();
+            }
+            lastFailure = new SelectionFailure(PlayerMessages.CraftingGridSearchLimit, -1, allowMissing, available,
+                outcome.firstRejectedInputs(), (Evaluation) outcome.firstRejectedEvaluation(),
+                outcome.completeChoices(), outcome.stockRejections(), 0, 0, 0,
+                outcome.timeBudgetExceeded(), outcome.steps());
+            return null;
         }
-        var result = search.exhausted || search.best == null ? null : result(search.bestInputs, search.best);
-        if (result == null) {
-            lastFailure = new SelectionFailure(search.failureReason(), -1, allowMissing, available, search.firstRejectedInputs,
-                search.firstRejected, search.completeChoices, search.stockRejections, 0, 0, 0, search.timeBudgetExceeded, search.steps);
+        if (outcome.status() == ResumableGridSearch.Status.UNSOLVABLE || outcome.bestEvaluation() == null
+            || outcome.bestInputs() == null) {
+            var rejected = (Evaluation) outcome.firstRejectedEvaluation();
+            var reason = rejected == null ? PlayerMessages.CraftingGridInsufficientStock
+                : (rejected.assemblyFailure() == null ? PlayerMessages.CraftingGridOutputMismatch
+                    : rejected.assemblyFailure().reason());
+            lastFailure = new SelectionFailure(reason, -1, allowMissing, available,
+                outcome.firstRejectedInputs(), rejected, outcome.completeChoices(), outcome.stockRejections(),
+                0, 0, 0, outcome.timeBudgetExceeded(), outcome.steps());
+            selections.put(selection, lastFailure);
+            return null;
         }
-        if (search.exhausted) return null;
-        if (search.best != null) results.put(search.bestInputs, search.best);
-        selections.put(selection, result == null ? lastFailure : result);
-        if (allowMissing && search.bestMissing == 0) {
+        var bestEval = (Evaluation) outcome.bestEvaluation();
+        var bestInputs = outcome.bestInputs();
+        var result = result(bestInputs, bestEval);
+        results.put(bestInputs, bestEval);
+        selections.put(selection, result);
+        if (allowMissing && outcome.bestMissing() == 0L) {
             selections.put(new Selection(choices, available, false, null), result);
         }
         return result;
@@ -705,185 +938,5 @@ public final class CraftingAssemblerSimulation {
     }
 
     private sealed interface SelectionOutcome permits Result, SelectionFailure {
-    }
-
-    private final class Search {
-        final AEKey2LongMap available;
-        final IPatternDetails.IInput[] inputs;
-        List<List<GenericStack>> options;
-        final Integer[] order;
-        final boolean allowMissing;
-        final @Nullable List<GenericStack> craftableInputs;
-        final KeyCounter[] selected;
-        final KeyCounter taken = KeyCounter.checked();
-        final boolean hasTimeBudget;
-        final long timeDeadline;
-        final @Nullable CraftingCalculation calculation;
-        long bestMissing = Long.MAX_VALUE;
-        long uncraftable;
-        long bestUncraftable = Long.MAX_VALUE;
-        int completeChoices;
-        boolean timeBudgetExceeded;
-        final DispatchWindow dispatch = ownerCalculation == null ? DISPATCH.get() : null;
-        boolean exhausted;
-        int steps;
-        Evaluation best;
-        List<List<GenericStack>> bestInputs;
-        Evaluation firstRejected;
-        List<List<GenericStack>> firstRejectedInputs;
-        long stockRejections;
-
-        Search(AEKey2LongMap available, IPatternDetails.IInput[] inputs, List<List<GenericStack>> options,
-               Integer[] order, boolean allowMissing, @Nullable List<GenericStack> craftableInputs,
-               long timeBudgetNanos, @Nullable CraftingCalculation calculation) {
-            this.available = available;
-            this.inputs = inputs;
-            this.options = options;
-            this.order = order;
-            this.allowMissing = allowMissing;
-            this.craftableInputs = craftableInputs;
-            this.hasTimeBudget = timeBudgetNanos > 0L && timeBudgetNanos < Long.MAX_VALUE;
-            this.timeDeadline = this.hasTimeBudget ? System.nanoTime() + timeBudgetNanos : 0L;
-            this.calculation = calculation;
-            selected = new KeyCounter[inputs.length];
-            Arrays.setAll(selected, i -> KeyCounter.checked());
-        }
-
-        private boolean checkDeadline() {
-            if (calculation != null && calculation.isCancelledForSearch()) {
-                exhausted = true;
-                throw new java.util.concurrent.CancellationException("Crafting calculation cancelled");
-            }
-            if (calculation != null && calculation.isTimeLimitExceeded()
-                || dispatch != null && dispatch.expired()
-                || hasTimeBudget && System.nanoTime() - timeDeadline >= 0L) {
-                timeBudgetExceeded = true;
-                exhausted = true;
-            }
-            return exhausted;
-        }
-
-        // Count each recursion and candidate probe, including pruned prefixes and stock rejections.
-        private boolean stopBeforeStep() {
-            if (exhausted) return true;
-            if (steps >= stepLimit || completeChoices >= MAX_GRID_CHOICES) {
-                exhausted = true;
-                return true;
-            }
-            steps++;
-            return (steps == 1 || (steps & 63) == 0) && checkDeadline();
-        }
-
-        // A single unrelated metadata variant in the first slot can exhaust the grid budget.
-        // Give the encoded grid and declared alternatives a turn before the wider fuzzy search.
-        // Both passes share the same stock accounting, complete-grid validation and search budget.
-        void visitDeclaredFirst() {
-            var declared = new ObjectArrayList<List<GenericStack>>(inputs.length);
-            boolean narrowed = false;
-            for (int i = 0; i < inputs.length; i++) {
-                var candidates = options.get(i);
-                var remaining = new ObjectOpenHashSet<>(candidates);
-                var preferred = new ObjectArrayList<GenericStack>();
-                var replacement = craftableInputs == null ? null : craftableInputs.get(i);
-                if (replacement != null && remaining.remove(replacement)) preferred.add(replacement);
-                for (var stack : inputs[i].possibleInputs()) {
-                    if (remaining.remove(stack)) preferred.add(stack);
-                }
-                if (preferred.isEmpty()) {
-                    declared.add(candidates);
-                } else {
-                    narrowed |= !remaining.isEmpty();
-                    declared.add(preferred);
-                }
-            }
-            var all = options;
-            options = declared;
-            visit(0, 0);
-            options = all;
-            if (narrowed && !checkDeadline()) visit(0, 0);
-        }
-
-        PlayerMessages failureReason() {
-            if (exhausted) return PlayerMessages.CraftingGridSearchLimit;
-            if (firstRejected == null) return PlayerMessages.CraftingGridInsufficientStock;
-            var nativeFailure = firstRejected.assemblyFailure();
-            return nativeFailure == null ? PlayerMessages.CraftingGridOutputMismatch : nativeFailure.reason();
-        }
-
-        void visit(int depth, long missing) {
-            if (stopBeforeStep() || missing > bestMissing) return;
-            if (depth == order.length) {
-                completeChoices++;
-                var key = new ObjectArrayList<List<GenericStack>>(selected.length);
-                for (var bag : selected) {
-                    var stacks = new ObjectArrayList<GenericStack>();
-                    for (var entry : bag) {
-                        if (entry.getLongValue() > 0)
-                            stacks.add(new GenericStack(entry.getKey(), entry.getLongValue()));
-                    }
-                    key.add(stacks);
-                }
-                var result = evaluate(key);
-                if (result.returned() == null) {
-                    if (firstRejected == null) {
-                        firstRejected = result;
-                        firstRejectedInputs = key;
-                    }
-                    return;
-                }
-                // Damage values and NBT are opaque recipe state. Prefer grids that return usable inputs,
-                // so a consumable alternative cannot crowd a circulating tool out of every slot.
-                if (missing < bestMissing || best == null || uncraftable < bestUncraftable
-                    || uncraftable == bestUncraftable && result.reusable() > best.reusable()) {
-                    best = result;
-                    bestInputs = key;
-                    bestMissing = missing;
-                    bestUncraftable = uncraftable;
-                }
-                return;
-            }
-            int index = order[depth];
-            visitUnits(depth, index, inputs[index].getMultiplier(), 0, missing);
-        }
-
-        private void visitUnits(int depth, int index, long units, int start, long missing) {
-            if (stopBeforeStep() || missing > bestMissing) return;
-            if (units == 0) {
-                visit(depth + 1, missing);
-                return;
-            }
-            var candidates = options.get(index);
-            for (int optionIndex = start, optionIndexLimit = candidates.size(); optionIndex < optionIndexLimit; optionIndex++) {
-                if (stopBeforeStep()) break;
-                var option = candidates.get(optionIndex);
-                long count = option.amount();
-                long held = this.available.getLong(option.what());
-                long already = taken.get(option.what());
-                long available = Math.max(0, held - already);
-                long addedMissing = Math.max(0, count - available);
-                if (addedMissing > 0 && !allowMissing) {
-                    stockRejections++;
-                    continue;
-                }
-                // A slot's node can resolve a producer for a substitute even when it has no stock.
-                // Keep the encoded input as a fallback for recipes rejecting the joint substitution.
-                long previousUncraftable = uncraftable;
-                if (addedMissing > 0) {
-                    var replacement = craftableInputs == null ? null : craftableInputs.get(index);
-                    if (!option.equals(replacement)) {
-                        if (!option.equals(inputs[index].possibleInputs()[0])) continue;
-                        if (replacement != null) uncraftable = LongMath.saturatedAdd(uncraftable, addedMissing);
-                    }
-                }
-                taken.add(option.what(), count);
-                selected[index].add(option.what(), count);
-                visitUnits(depth, index, units - 1, optionIndex, LongMath.saturatedAdd(missing, addedMissing));
-                selected[index].remove(option.what(), count);
-                if (selected[index].get(option.what()) == 0) selected[index].remove(option.what());
-                if (already == 0) taken.remove(option.what());
-                else taken.remove(option.what(), count);
-                uncraftable = previousUncraftable;
-            }
-        }
     }
 }

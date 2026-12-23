@@ -419,6 +419,10 @@ public class CraftingService implements ICraftingService, IGridServiceProvider {
         return this.craftingProviders.getFuzzyCraftable(whatToCraft, filter);
     }
 
+    public long getPatternProviderRevision() {
+        return this.craftingProviders.getRevision();
+    }
+
     @Override
     public Future<ICraftingPlan> beginCraftingCalculation(World world, ICraftingSimulationRequester simRequester,
                                                           AEKey what, long amount, CalculationStrategy strategy) {

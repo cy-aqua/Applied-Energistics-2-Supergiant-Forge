@@ -363,6 +363,16 @@ public class CraftingTreeNode {
             }
         }
 
+        if (totalRequestedItems > 0 && this.parentInput != null
+            && this.parentInput.possibleInputs().length > 1
+            && !(this.parent != null && this.parent.details instanceof ae2.api.crafting.IAssemblerPattern)) {
+            totalRequestedItems = requestSubstituteProducers(inv, totalRequestedItems);
+            if (totalRequestedItems <= 0) {
+                recordMemo(memoKey, recorder, snapshot, inv, requested);
+                return;
+            }
+        }
+
         if (totalRequestedItems > 0 && this.job.canUseMissingItems() && !this.nodes.isEmpty()) {
             requestMissingBranches(inv, totalRequestedItems);
             recordMemo(memoKey, recorder, snapshot, inv, requested);
@@ -386,6 +396,51 @@ public class CraftingTreeNode {
         }
 
         recordMemo(memoKey, recorder, snapshot, inv, requested);
+    }
+
+    private long requestSubstituteProducers(CraftingSimulationState inv, long totalRequestedItems)
+        throws InterruptedException {
+        var gridNode = this.job.simRequester.getGridNode();
+        if (gridNode == null || this.amount <= 0) {
+            return totalRequestedItems;
+        }
+        var craftingService = gridNode.grid().getCraftingService();
+        var possible = this.parentInput.possibleInputs();
+        for (int i = 0; i < possible.length && totalRequestedItems > 0; i++) {
+            var alt = possible[i];
+            if (alt.what().equals(this.what) || alt.amount() != this.amount) {
+                continue;
+            }
+            if (this.job.isRequesting(alt.what())) {
+                continue;
+            }
+            if (!craftingService.canEmitFor(alt.what()) && this.job.getCraftingFor(alt.what()).isEmpty()) {
+                continue;
+            }
+            long remainingUnits = divideCeil(totalRequestedItems, this.amount);
+            var altNode = new CraftingTreeNode(craftingService, this.job, alt.what(), this.amount, null, -1);
+            var probeInv = new ChildCraftingSimulationState(inv);
+            long craftableUnits = altNode.extractAvailableForCrafting(probeInv, remainingUnits);
+            long wantUnits = Math.min(remainingUnits, craftableUnits);
+            if (wantUnits <= 0) {
+                continue;
+            }
+            var child = new ChildCraftingSimulationState(inv);
+            long marker = this.job.getIntermediateFinalOutputMarker();
+            try {
+                this.job.pushMissingSuppression();
+                altNode.request(child, wantUnits, null);
+                // altNode.request consumes the crafted substitute for this slot directly.
+                child.applyDiff(inv);
+                totalRequestedItems = Math.max(0L,
+                    totalRequestedItems - KeyAmounts.multiply(alt.what(), wantUnits, this.amount));
+            } catch (CraftBranchFailure ignored) {
+                this.job.restoreIntermediateFinalOutputMarker(marker);
+            } finally {
+                this.job.popMissingSuppression();
+            }
+        }
+        return totalRequestedItems;
     }
 
     private CraftingCalculation.@Nullable MemoResult recordMemo(CraftingCalculation.@Nullable MemoKey memoKey,

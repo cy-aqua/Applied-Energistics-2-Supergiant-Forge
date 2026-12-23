@@ -73,8 +73,8 @@ class CraftingSearchBudgetTest extends CraftingRecipeTestSupport {
         owner[0] = f.net.calculation(rule.output.what(), 1);
         var sim = owner[0].assemblerSimulation(rule.pattern);
         assertThrows(CancellationException.class, () -> sim.select(stock, false));
-        // One root and one visitUnits, then three steps per evaluated candidate.
-        assertEquals(20, calls.get());
+        // ResumableGridSearch polls cancellation both every 64 steps and immediately after each callback.
+        assertEquals(1, calls.get());
     }
 
     @Test

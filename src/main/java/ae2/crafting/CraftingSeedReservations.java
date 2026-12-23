@@ -19,6 +19,7 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Reference2IntMap;
 import net.minecraft.inventory.InventoryCrafting;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Arrays;
 import java.util.Collection;
@@ -42,6 +43,8 @@ public final class CraftingSeedReservations {
     private final ObjectArrayList<IPatternDetails> orderedPatterns;
     private final int[] resourceComponents;
     private final ObjectOpenHashSet<IPatternDetails> singlePatternCycles = new ObjectOpenHashSet<>();
+    private final @Nullable ObjectOpenHashSet<IPatternDetails> substitutingAssemblers;
+    private final @Nullable Object2ObjectOpenHashMap<AEKey, ObjectArrayList<Claim>> assemblerExactClaims;
 
     public CraftingSeedReservations(Collection<IPatternDetails> patterns, ToLongFunction<IPatternDetails> remaining) {
         this.remaining = remaining;
@@ -107,6 +110,50 @@ public final class CraftingSeedReservations {
             seed.claims.sort(Comparator.comparingLong(Claim::amount).reversed());
             seed.claimElements = seed.claims.elements();
             seed.claimCount = seed.claims.size();
+        }
+        // Protect exact non-assembler intermediates whose key shares a fuzzy group with a substituting
+        // IAssemblerPattern in the same plan (e.g. same-tier ore-dict self-containment where an upstream
+        // circuit is both an exact input of an upgrade recipe and a valid substitute of the root assembler).
+        ObjectOpenHashSet<IPatternDetails> subAssemblers = null;
+        ObjectOpenHashSet<Object> subFuzzyGroups = null;
+        for (int i = 0; i < activeCount; i++) {
+            var pattern = (IPatternDetails) activeElements[i];
+            if (pattern instanceof IAssemblerPattern assembler
+                && Boolean.TRUE.equals(CraftingCpuReplay.read(assembler, assembler::canSubstitute))) {
+                if (subAssemblers == null) {
+                    subAssemblers = new ObjectOpenHashSet<>(2);
+                    subFuzzyGroups = new ObjectOpenHashSet<>(4);
+                }
+                subAssemblers.add(pattern);
+                for (var input : CraftingCpuReplay.replayInputs(pattern)) {
+                    for (var possible : input.possibleInputs()) {
+                        subFuzzyGroups.add(possible.what().getPrimaryKey());
+                    }
+                }
+            }
+        }
+        if (subAssemblers != null) {
+            Object2ObjectOpenHashMap<AEKey, ObjectArrayList<Claim>> exactClaims = null;
+            for (int i = 0; i < activeCount; i++) {
+                var pattern = (IPatternDetails) activeElements[i];
+                if (pattern instanceof IAssemblerPattern || ae2.helpers.patternprovider.PseudoPatternDetails.isPseudo(pattern)) {
+                    continue;
+                }
+                for (var input : CraftingCpuReplay.replayInputs(pattern)) {
+                    var possible = input.possibleInputs();
+                    if (possible.length != 1 || possible[0].amount() <= 0 || input.getMultiplier() <= 0) continue;
+                    var key = possible[0].what();
+                    if (!subFuzzyGroups.contains(key.getPrimaryKey())) continue;
+                    long perCraft = KeyAmounts.multiply(key, possible[0].amount(), input.getMultiplier());
+                    if (exactClaims == null) exactClaims = new Object2ObjectOpenHashMap<>(4);
+                    exactClaims.computeIfAbsent(key, k -> new ObjectArrayList<>(2)).add(new Claim(pattern, perCraft));
+                }
+            }
+            this.substitutingAssemblers = exactClaims != null ? subAssemblers : null;
+            this.assemblerExactClaims = exactClaims;
+        } else {
+            this.substitutingAssemblers = null;
+            this.assemblerExactClaims = null;
         }
     }
 
@@ -231,14 +278,34 @@ public final class CraftingSeedReservations {
     }
 
     public long reserved(IPatternDetails consumer, AEKey key) {
+        long res = 0;
         var seed = this.seeds.get(key);
-        if (seed == null || this.components.getInt(consumer) == seed.component) return 0;
-        while (seed.first < seed.claimCount) {
-            var claim = (Claim) seed.claimElements[seed.first];
-            if (this.remaining.applyAsLong(claim.pattern) > 0) return claim.amount;
-            seed.first++;
+        if (seed != null && this.components.getInt(consumer) != seed.component) {
+            while (seed.first < seed.claimCount) {
+                var claim = (Claim) seed.claimElements[seed.first];
+                if (this.remaining.applyAsLong(claim.pattern) > 0) {
+                    res = claim.amount;
+                    break;
+                }
+                seed.first++;
+            }
         }
-        return 0;
+        if (this.assemblerExactClaims != null && this.substitutingAssemblers != null
+            && this.substitutingAssemblers.contains(consumer)) {
+            var claims = this.assemblerExactClaims.get(key);
+            if (claims != null) {
+                long extra = 0;
+                for (int i = 0, n = claims.size(); i < n; i++) {
+                    var c = claims.get(i);
+                    long rem = this.remaining.applyAsLong(c.pattern);
+                    if (rem > 0) {
+                        extra = LongMath.saturatedAdd(extra, LongMath.saturatedMultiply(c.amount, rem));
+                    }
+                }
+                res = Math.max(res, extra);
+            }
+        }
+        return res;
     }
 
     boolean hasCycles() {
@@ -285,6 +352,22 @@ public final class CraftingSeedReservations {
 
     boolean isSinglePatternCycle(IPatternDetails pattern) {
         return this.singlePatternCycles.contains(pattern);
+    }
+
+    /**
+     * Populates {@code target} with the peak bootstrap seed claim for each circulating material across all cyclic SCCs.
+     */
+    void collectBootstrapSeeds(KeyCounter target) {
+        for (var iterator = Object2ObjectMaps.fastIterator(this.seeds); iterator.hasNext(); ) {
+            var entry = iterator.next();
+            var seed = entry.getValue();
+            if (seed.claimCount > 0) {
+                long peak = ((Claim) seed.claimElements[0]).amount();
+                if (peak > 0L) {
+                    target.set(entry.getKey(), Math.max(target.get(entry.getKey()), peak));
+                }
+            }
+        }
     }
 
     public ICraftingInventory protect(IPatternDetails consumer, ICraftingInventory inventory) {

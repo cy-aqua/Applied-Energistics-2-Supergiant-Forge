@@ -99,6 +99,38 @@ public class AECraftingPattern implements IAssemblerPattern {
             return Boolean.TRUE;
         }
     };
+
+    private static final ClassValue<Boolean> STANDARD_REMAINING_ITEMS = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            if (type == ShapedRecipes.class || type == ShapelessRecipes.class
+                || type == ShapedOreRecipe.class || type == ShapelessOreRecipe.class) {
+                return Boolean.TRUE;
+            }
+            Class<?> base;
+            if (ShapedOreRecipe.class.isAssignableFrom(type)) base = ShapedOreRecipe.class;
+            else if (ShapelessOreRecipe.class.isAssignableFrom(type)) base = ShapelessOreRecipe.class;
+            else if (ShapedRecipes.class.isAssignableFrom(type)) base = ShapedRecipes.class;
+            else if (ShapelessRecipes.class.isAssignableFrom(type)) base = ShapelessRecipes.class;
+            else return Boolean.FALSE;
+            for (Class<?> current = type; current != null && current != base; current = current.getSuperclass()) {
+                java.lang.reflect.Method[] methods;
+                try {
+                    methods = current.getDeclaredMethods();
+                } catch (LinkageError missingSignature) {
+                    return Boolean.FALSE;
+                }
+                for (var method : methods) {
+                    var params = method.getParameterTypes();
+                    if (params.length == 1 && params[0] == InventoryCrafting.class
+                        && method.getReturnType() == NonNullList.class) {
+                        return Boolean.FALSE;
+                    }
+                }
+            }
+            return Boolean.TRUE;
+        }
+    };
     public AECraftingPattern(AEItemKey definition, World ignoredLevel) {
         this.definition = definition;
         var encoded = getEncodedTag(definition);
@@ -296,6 +328,22 @@ public class AECraftingPattern implements IAssemblerPattern {
 
     public boolean canSubstituteFluids() {
         return canSubstituteFluids;
+    }
+
+    /**
+     * Whether the underlying {@link IRecipe} inherits standard per-slot ingredient matching without overriding
+     * {@code matches()}, {@code getIngredients()}, or {@code checkMatch()}.
+     */
+    public boolean hasStandardIngredientMatching() {
+        return STANDARD_INGREDIENT_MATCHING.get(this.recipe.getClass());
+    }
+
+    /**
+     * Whether the underlying {@link IRecipe} inherits the standard Forge {@code getRemainingItems}
+     * contract (which only returns items whose {@link net.minecraft.item.Item#hasContainerItem} is true).
+     */
+    public boolean hasStandardRemainingItems() {
+        return STANDARD_REMAINING_ITEMS.get(this.recipe.getClass());
     }
 
     /**

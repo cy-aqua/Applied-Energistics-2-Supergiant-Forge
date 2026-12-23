@@ -28,6 +28,7 @@ import ae2.api.networking.crafting.ICraftingProvider;
 import ae2.api.networking.crafting.ICraftingService;
 import ae2.api.networking.crafting.ICraftingSimulationRequester;
 import ae2.api.networking.storage.IStorageService;
+import ae2.api.stacks.AEItemKey;
 import ae2.api.stacks.AEKey;
 import ae2.api.stacks.AEKey2LongMap;
 import ae2.api.stacks.AmountOverflowException;
@@ -212,6 +213,7 @@ public class CraftingCalculation {
     private boolean localUnitMode = false;
     private @Nullable AEKey localProducedOutput;
     private @Nullable Set<AEKey> localUnitScope;
+    private @Nullable Set<Object> localUnitFuzzyGroups;
     private @Nullable KeyCounter localBoundaryDemands;
     private boolean usedCraftingTreeTestPattern;
 
@@ -712,14 +714,34 @@ public class CraftingCalculation {
         return false;
     }
 
-    private void addLocalInputs(Set<AEKey> scope, IPatternDetails pattern) {
+    long getNetworkRevision() {
+        return this.craftingService instanceof CraftingService service ? service.getPatternProviderRevision() : 0L;
+    }
+
+    private void addLocalInputs(Set<AEKey> scope, Set<Object> fuzzyGroups, IPatternDetails pattern) {
+        boolean patternSubstitutes = PseudoPatternDetails.unwrap(pattern) instanceof IAssemblerPattern assembler
+            && readPatternDescriptor(assembler, assembler::canSubstitute);
         for (var input : patternInputs(pattern)) {
-            for (var possible : input.possibleInputs()) scope.add(possible.what());
+            var possibleInputs = input.possibleInputs();
+            boolean slotFuzzy = patternSubstitutes || possibleInputs.length > 1;
+            for (var possible : possibleInputs) {
+                scope.add(possible.what());
+                if (slotFuzzy) {
+                    fuzzyGroups.add(possible.what().getPrimaryKey());
+                }
+            }
         }
         for (var output : readPatternDescriptor(pattern, pattern::getOutputs)) scope.add(output.what());
         if (pattern instanceof IAssemblerPattern assembler) {
             var returned = assemblerSimulation(assembler).defaultRemainders();
-            if (returned != null) for (var entry : returned) scope.add(entry.getKey());
+            if (returned != null) {
+                for (var entry : returned) {
+                    scope.add(entry.getKey());
+                    if (entry.getKey() instanceof AEItemKey item && item.getItem().isDamageable()) {
+                        fuzzyGroups.add(entry.getKey().getPrimaryKey());
+                    }
+                }
+            }
         }
     }
 
@@ -748,8 +770,9 @@ public class CraftingCalculation {
         var previousOutput = this.localProducedOutput;
         this.localProducedOutput = what;
         var localScope = new ObjectOpenHashSet<>(scope);
-        for (var candidate : candidates) addLocalInputs(localScope, candidate);
-        try (var context = enterLocalUnit(localScope)) {
+        var fuzzyGroups = new ReferenceOpenHashSet<>();
+        for (var candidate : candidates) addLocalInputs(localScope, fuzzyGroups, candidate);
+        try (var context = enterLocalUnit(localScope, fuzzyGroups)) {
             localRoot.request(localInventory, requestedAmount, null);
             localInventory.insert(what, requestedAmount, Actionable.MODULATE);
             var boundaryDemands = localInventory.getBoundaryDemands();
@@ -862,11 +885,12 @@ public class CraftingCalculation {
                                                      CraftingSimulationState parent)
         throws InterruptedException, CraftBranchFailure {
         var scope = new ObjectOpenHashSet<AEKey>();
+        var fuzzyGroups = new ReferenceOpenHashSet<>();
         for (var node : nodes) {
             scope.add(node.getWhat());
             if (!node.isLocalUnit()) continue;
             for (var pattern : node.getPatternCandidates()) {
-                addLocalInputs(scope, pattern);
+                addLocalInputs(scope, fuzzyGroups, pattern);
             }
         }
 
@@ -877,7 +901,7 @@ public class CraftingCalculation {
             if (node.getPattern() != null) previousPatterns.put(node.getWhat(),
                 this.patternCache.put(node.getWhat(), new ObjectArrayList<>(node.getPatternCandidates())));
         }
-        try (var context = enterLocalUnit(scope)) {
+        try (var context = enterLocalUnit(scope, fuzzyGroups)) {
             for (int nodeIndex = 0, nodeIndexLimit = nodes.size(); nodeIndex < nodeIndexLimit; nodeIndex++) {
                 var node = nodes.get(nodeIndex);
                 long nodeDemand = requestedNode == null ? node.getDemandAmount()
@@ -1653,7 +1677,9 @@ public class CraftingCalculation {
             && CollectionLoops.anyMatch(plan.missingItems().keySet(), unavailableReasons::containsKey)
             && CraftingCpuReplay.runs(plan, this)) this.plansKnownToRun.add(plan);
         if (!this.plansKnownToRun.contains(plan) && plan.graphDisplayBuilder() != null && this.graph != null
-            && hasNativeRing(this.graph) && CraftingCpuReplay.runs(plan, this)) this.plansKnownToRun.add(plan);
+            && hasNativeRing(this.graph)
+            && (plan.missingItems().isEmpty() || !CraftingPlanCompactor.hasFlexibleOrCyclicPatterns(plan))
+            && CraftingCpuReplay.runs(plan, this)) this.plansKnownToRun.add(plan);
         if (this.plansKnownToRun.contains(plan) && !plan.missingItems().isEmpty()) {
             var converted = CraftingStockConversion.tryPlan(plan, this);
             if (converted != null) plan = converted;
@@ -2963,6 +2989,14 @@ public class CraftingCalculation {
      * of recursively expanding another legacy subtree.
      */
     public LocalUnitContext enterLocalUnit(Set<AEKey> scope) {
+        var fuzzyGroups = new ReferenceOpenHashSet<>(scope.size());
+        for (var key : scope) {
+            fuzzyGroups.add(key.getPrimaryKey());
+        }
+        return enterLocalUnit(scope, fuzzyGroups);
+    }
+
+    LocalUnitContext enterLocalUnit(Set<AEKey> scope, Set<Object> fuzzyGroups) {
         if (this.localUnitMode) {
             throw new IllegalStateException("Nested local crafting units are not supported");
         }
@@ -2971,6 +3005,7 @@ public class CraftingCalculation {
         this.localOperationLimit = Math.max(100_000L, (long) scope.size() * 4096);
         this.localUnitMode = true;
         this.localUnitScope = Set.copyOf(scope);
+        this.localUnitFuzzyGroups = fuzzyGroups.isEmpty() ? Set.of() : new ReferenceOpenHashSet<>(fuzzyGroups);
         this.localBoundaryDemands = KeyCounter.checked();
         this.memoReplayEnabled = false;
         return new LocalUnitContext(this, createCalculationMarker(), memoReplayEnabled);
@@ -3055,11 +3090,8 @@ public class CraftingCalculation {
     }
 
     private boolean inLocalScope(AEKey what) {
-        if (this.localUnitScope.contains(what)) return true;
-        for (var key : this.localUnitScope) {
-            if (key.getPrimaryKey() == what.getPrimaryKey()) return true;
-        }
-        return false;
+        return this.localUnitScope.contains(what)
+            || (this.localUnitFuzzyGroups != null && this.localUnitFuzzyGroups.contains(what.getPrimaryKey()));
     }
 
     boolean isLocalUnitMode() {
@@ -3104,6 +3136,7 @@ public class CraftingCalculation {
         result.addAll(this.localBoundaryDemands);
         this.localUnitMode = false;
         this.localUnitScope = null;
+        this.localUnitFuzzyGroups = null;
         this.localBoundaryDemands = null;
         return result;
     }

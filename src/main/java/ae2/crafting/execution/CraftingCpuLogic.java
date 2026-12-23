@@ -736,7 +736,7 @@ public class CraftingCpuLogic {
             ? new RealInputTrackingInventoryView(protectedInventory)
             : protectedInventory;
         maxMultiplier = CraftingCpuHelper.getMaxExtractablePatternMultiplier(details, taskInventory, level,
-            maxMultiplier);
+            maxMultiplier, job.preferredSlotInputs(details));
         if (maxMultiplier <= 0) {
             return 0;
         }
@@ -773,7 +773,7 @@ public class CraftingCpuLogic {
             : protectedInventory;
         @Nullable
         var craftingContainer = CraftingCpuHelper.extractPatternInputs(details, taskInventory, level,
-            expectedOutputs, expectedContainerItems, multiplier);
+            expectedOutputs, expectedContainerItems, multiplier, job.preferredSlotInputs(details));
         if (craftingContainer == null) {
             return 0;
         }
@@ -787,7 +787,15 @@ public class CraftingCpuLogic {
             return 0;
         }
 
-        if (!provider.pushPattern(details, craftingContainer, multiplier)) {
+        boolean accepted;
+        try {
+            accepted = provider.pushPattern(details, craftingContainer, multiplier);
+        } catch (Throwable failure) {
+            // Conserve all extracted items even when a third-party provider throws during pushPattern.
+            CraftingCpuHelper.reinjectPatternInputs(taskInventory, craftingContainer);
+            throw failure;
+        }
+        if (!accepted) {
             CraftingCpuHelper.reinjectPatternInputs(taskInventory, craftingContainer);
             return 0;
         }
