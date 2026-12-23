@@ -175,6 +175,22 @@ public final class ResumableGridSearch {
         return this.finished;
     }
 
+    public boolean hasActiveState() {
+        return !this.finished && (this.initialized || this.stackTop > 0 || this.rbTop > 0);
+    }
+
+    public int stackDepth() {
+        return this.stackTop;
+    }
+
+    public int rollbackDepth() {
+        return this.rbTop;
+    }
+
+    public int totalSteps() {
+        return this.totalSteps;
+    }
+
     public boolean isHardCapReached() {
         return this.totalSteps >= this.maxTotalSteps || this.completeChoices >= this.maxGridChoices;
     }

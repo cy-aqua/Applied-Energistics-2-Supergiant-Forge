@@ -293,6 +293,211 @@ class UnifiedPlanDispatchTest {
         assertEquals(2L, logic.getStored(circuit630));
     }
 
+    @Test
+    void dispatchHonorsHeterogeneousBatchBoundariesPersistsAcrossNbtAndInvalidatesOnRecipeVersionBump() throws Exception {
+        var cA = AEItemKey.of(Items.IRON_INGOT);
+        var cB = AEItemKey.of(Items.GOLD_INGOT);
+        var out = AEItemKey.of(Items.COMPASS);
+        var p = pattern(taggedPaper("het_batch_def"), out, cA, cB);
+
+        long liveGen = ae2.crafting.RecipeVersionTracker.currentGeneration();
+        var token = PlanVersionToken.of(0L, 42, 0L, liveGen);
+        var alloc = AllocationPlan.builder(token)
+            .addStep(new AllocationPlan.BoundStep(p, 2L, List.of(List.of(new GenericStack(cA, 1))),
+                KeyCounter.checked(), KeyCounter.checked(), KeyCounter.checked(),
+                AllocationPlan.RegionKind.SUBSTITUTION_SHARED))
+            .addStep(new AllocationPlan.BoundStep(p, 2L, List.of(List.of(new GenericStack(cB, 1))),
+                KeyCounter.checked(), KeyCounter.checked(), KeyCounter.checked(),
+                AllocationPlan.RegionKind.SUBSTITUTION_SHARED))
+            .build();
+
+        var times = new Object2LongOpenHashMap<IPatternDetails>();
+        times.put(p, 4L);
+        var plan = new CraftingPlan(new GenericStack(out, 4L), 64L, false, false,
+            KeyCounter.checked(), KeyCounter.checked(), KeyCounter.checked(), 0L, times, null, List.of(), null,
+            new CraftingAttemptMetrics(), null);
+        setAllocationPlan(plan, alloc);
+
+        var cluster = new CraftingCPUCluster(BlockPos.ORIGIN, BlockPos.ORIGIN);
+        var logic = cluster.craftingLogic;
+        var link = new CraftingLink(CraftingCpuHelper.generateLinkData(UUID.randomUUID(), true, false), cluster);
+        var job = new ExecutingCraftingJob(plan, k -> {}, link, null, new KeyCounter(), CraftingJobOptions.DEFAULT);
+        setJob(logic, job);
+        logic.getInventory().insert(cA, 4L, Actionable.MODULATE);
+        logic.getInventory().insert(cB, 4L, Actionable.MODULATE);
+
+        var energy = (IEnergyService) Proxy.newProxyInstance(
+            IEnergyService.class.getClassLoader(), new Class<?>[]{IEnergyService.class},
+            (pr, m, args) -> "extractAEPower".equals(m.getName()) ? args[0] : null);
+        var receivedBatches = new java.util.ArrayList<KeyCounter[]>();
+        var receivedMults = new java.util.ArrayList<Integer>();
+        var mergingProvider = new ICraftingProvider() {
+            public List<IPatternDetails> getAvailablePatterns() { return List.of(p); }
+            public boolean isBusy() { return false; }
+            public boolean canMergePatternPush(IPatternDetails details) { return true; }
+            public int getMaxPatternPushMultiplier(IPatternDetails details, int max) { return max; }
+            public boolean pushPattern(IPatternDetails details, KeyCounter[] inputs, int mult) {
+                receivedBatches.add(inputs);
+                receivedMults.add(mult);
+                return true;
+            }
+        };
+
+        // 1. First push must respect heterogeneous batch boundary (2x cA, NOT 4x merged) and must NOT self-invalidate.
+        assertEquals(2, logic.executeCraftingWithProviderLookup(2, energy, null, d -> List.of(mergingProvider)));
+        assertEquals(1, receivedMults.size());
+        assertEquals(2, receivedMults.get(0));
+        assertEquals(2L, receivedBatches.get(0)[0].get(cA));
+        assertFalse(job.areBindingsInvalidated(), "Normal job consumption must NOT cause self-induced invalidation");
+
+        // 2. Remaining snapshot must retain only batch 2 (2x cB) for NBT persistence.
+        var remainingSnapshot = job.allocationPlan();
+        assertEquals(1, remainingSnapshot.bindingsFor(p).size());
+        assertEquals(2L, remainingSnapshot.bindingsFor(p).get(0).crafts());
+        assertEquals(cB, remainingSnapshot.bindingsFor(p).get(0).slotInputs().get(0).get(0).what());
+
+        // 3. Second push uses cB x2 under the same live recipe generation.
+        assertEquals(2, logic.executeCraftingWithProviderLookup(2, energy, null, d -> List.of(mergingProvider)));
+        assertEquals(2, receivedMults.size());
+        assertEquals(2L, receivedBatches.get(1)[0].get(cB));
+
+        // 4. Bumping global recipe generation invalidates stale bindings on dispatch without losing items.
+        var stalePlan = new CraftingPlan(new GenericStack(out, 2L), 64L, false, false,
+            KeyCounter.checked(), KeyCounter.checked(), KeyCounter.checked(), 0L,
+            new Object2LongOpenHashMap<>(java.util.Map.of(p, 2L)), null, List.of(), null,
+            new CraftingAttemptMetrics(), null);
+        setAllocationPlan(stalePlan, AllocationPlan.builder(PlanVersionToken.of(0L, 42, 0L, liveGen))
+            .addStep(new AllocationPlan.BoundStep(p, 2L, List.of(List.of(new GenericStack(cB, 1))),
+                KeyCounter.checked(), KeyCounter.checked(), KeyCounter.checked(),
+                AllocationPlan.RegionKind.SUBSTITUTION_SHARED))
+            .build());
+        var cluster2 = new CraftingCPUCluster(BlockPos.ORIGIN, BlockPos.ORIGIN);
+        var logic2 = cluster2.craftingLogic;
+        var link2 = new CraftingLink(CraftingCpuHelper.generateLinkData(UUID.randomUUID(), true, false), cluster2);
+        var job2 = new ExecutingCraftingJob(stalePlan, k -> {}, link2, null, new KeyCounter(), CraftingJobOptions.DEFAULT);
+        setJob(logic2, job2);
+        logic2.getInventory().insert(cA, 2L, Actionable.MODULATE);
+        logic2.getInventory().insert(cB, 2L, Actionable.MODULATE);
+
+        ae2.crafting.RecipeVersionTracker.bumpRecipeVersion();
+        receivedBatches.clear();
+        assertEquals(1, logic2.executeCraftingWithProviderLookup(1, energy, null, d -> List.of(mergingProvider)));
+        assertTrue(job2.areBindingsInvalidated(), "Bumping recipe generation must invalidate stale bindings on dispatch");
+        assertEquals(1L, receivedBatches.get(0)[0].get(cA),
+            "After invalidation, dispatch must fall back to default live extraction (cA) and conserve items");
+        assertEquals(1L, logic2.getStored(cA));
+        assertEquals(2L, logic2.getStored(cB));
+    }
+
+    @Test
+    void dispatchPausesAndResumesResumableGridSearchAcrossTicksWithoutSelfInvalidationFromDisjointTasks()
+        throws Exception {
+        // Two tasks in one CPU job:
+        // 1) A substituting assembler with damage-sorted variants (deterministic order: damage 0..5, only damage 5 valid)
+        //    whose assemble() deliberately pauses so tick 1 exhausts the 1ms budget before reaching damage 5.
+        // 2) An unrelated processing task consuming disjoint material between ticks.
+        var variants = new AEItemKey[6];
+        for (int i = 0; i < variants.length; i++) {
+            variants[i] = AEItemKey.of(new ItemStack(Items.IRON_PICKAXE, 1, i));
+        }
+        var targetVariant = variants[variants.length - 1];
+        var disjointIn = AEItemKey.of(Items.COAL);
+        var disjointOut = AEItemKey.of(Items.CLOCK);
+        var asmOut = AEItemKey.of(Items.COMPASS);
+        var recipe = pattern(taggedPaper("disp_res_asm"), asmOut, (AEKey[]) variants);
+        var slowAssembler = new IAssemblerPattern() {
+            public AEItemKey getDefinition() { return recipe.getDefinition(); }
+            public IInput[] getInputs() { return recipe.getInputs(); }
+            public List<GenericStack> getOutputs() { return recipe.getOutputs(); }
+            public boolean canSubstitute() { return true; }
+            public boolean canSubstituteFluids() { return false; }
+            public boolean isSlotEnabled(int slot) { return slot == 0; }
+            public boolean isItemValid(int slot, AEItemKey key, World world) {
+                return slot == 0 && getInputs()[0].isValid(key, world);
+            }
+            public void fillCraftingGrid(KeyCounter[] table, CraftingGridAccessor grid) {
+                grid.set(0, table[0].getFirstKey(AEItemKey.class).toStack());
+            }
+            public ItemStack assemble(InventoryCrafting grid, World world) {
+                long until = System.nanoTime() + 4_000_000L;
+                while (System.nanoTime() < until) Thread.onSpinWait();
+                var stack = grid.getStackInSlot(0);
+                return targetVariant.matches(stack) ? asmOut.toStack() : ItemStack.EMPTY;
+            }
+        };
+        var disjointProc = pattern(taggedPaper("disp_disjoint_proc"), disjointOut, disjointIn);
+
+        var times = new Object2LongOpenHashMap<IPatternDetails>();
+        times.put(slowAssembler, 1L);
+        times.put(disjointProc, 1L);
+        var plan = new CraftingPlan(new GenericStack(asmOut, 1L), 64L, false, false,
+            KeyCounter.checked(), KeyCounter.checked(), KeyCounter.checked(), 0L, times, null, List.of(), null,
+            new CraftingAttemptMetrics(), null);
+
+        var cluster = new CraftingCPUCluster(BlockPos.ORIGIN, BlockPos.ORIGIN);
+        var logic = cluster.craftingLogic;
+        var link = new CraftingLink(CraftingCpuHelper.generateLinkData(UUID.randomUUID(), true, false), cluster);
+        var job = new ExecutingCraftingJob(plan, k -> {}, link, null, new KeyCounter(), CraftingJobOptions.DEFAULT);
+        setJob(logic, job);
+        for (var v : variants) {
+            logic.getInventory().insert(v, 1L, Actionable.MODULATE);
+        }
+        logic.getInventory().insert(disjointIn, 1L, Actionable.MODULATE);
+
+        var energy = (IEnergyService) Proxy.newProxyInstance(
+            IEnergyService.class.getClassLoader(), new Class<?>[]{IEnergyService.class},
+            (pr, m, args) -> "extractAEPower".equals(m.getName()) ? args[0] : null);
+        var pushed = new java.util.ArrayList<IPatternDetails>();
+        var provider = new ICraftingProvider() {
+            public List<IPatternDetails> getAvailablePatterns() { return List.of(slowAssembler, disjointProc); }
+            public boolean isBusy() { return false; }
+            public boolean pushPattern(IPatternDetails details, KeyCounter[] inputs, int mult) {
+                pushed.add(details);
+                return true;
+            }
+        };
+
+        // Tick 1: 5ms dispatch budget lets extractInputs enter ResumableGridSearch cleanly and pause mid-search.
+        CraftingCpuLogic.setDispatchTimeBudgetNanosForTest(5_000_000L);
+        try {
+            assertEquals(0, logic.executeCraftingWithProviderLookup(1, energy, null,
+                d -> d == slowAssembler ? List.of(provider) : List.of()));
+            assertTrue(job.dispatchSearchSession().suspendedCount() > 0L,
+                "Tick 1 must suspend ResumableGridSearch into ExecutingCraftingJob session");
+            assertEquals(1, job.dispatchSearchSession().activeSuspendedCount());
+            for (var v : variants) {
+                assertEquals(1L, logic.getStored(v));
+            }
+
+            // Intermediate tick: disjoint task consumes disjointIn (unrelated to slowAssembler).
+            CraftingCpuLogic.setDispatchTimeBudgetNanosForTest(15_000_000L);
+            assertEquals(1, logic.executeCraftingWithProviderLookup(1, energy, null,
+                d -> d == disjointProc ? List.of(provider) : List.of()));
+            assertEquals(0L, logic.getStored(disjointIn));
+            assertEquals(0L, job.dispatchSearchSession().invalidatedCount(),
+                "Consuming disjoint task inputs must NOT invalidate slowAssembler's suspended search");
+
+            // Subsequent ticks: resume slowAssembler from saved stack until SOLVED.
+            CraftingCpuLogic.setDispatchTimeBudgetNanosForTest(40_000_000L);
+            int done = 0;
+            for (int tick = 0; tick < 10 && done == 0; tick++) {
+                done = logic.executeCraftingWithProviderLookup(1, energy, null,
+                    d -> d == slowAssembler ? List.of(provider) : List.of());
+            }
+            assertEquals(1, done, "Resumed dispatch search must solve and push slowAssembler");
+            assertTrue(job.dispatchSearchSession().resumedCount() > 0L,
+                "Must resume persisted ResumableGridSearch across ticks");
+            assertEquals(0L, job.dispatchSearchSession().invalidatedCount(),
+                "Relevant stock did not change so search must resume without restarting");
+            assertEquals(0, job.dispatchSearchSession().activeSuspendedCount(),
+                "Solved dispatch must clear suspended search entry");
+            assertEquals(0L, logic.getStored(targetVariant));
+            assertEquals(1L, logic.getStored(variants[0]));
+        } finally {
+            CraftingCpuLogic.setDispatchTimeBudgetNanosForTest(-1L);
+        }
+    }
+
     private static void setAllocationPlan(CraftingPlan plan, AllocationPlan alloc) {
         try {
             var method = CraftingPlan.class.getDeclaredMethod("recordAllocationPlan", AllocationPlan.class);

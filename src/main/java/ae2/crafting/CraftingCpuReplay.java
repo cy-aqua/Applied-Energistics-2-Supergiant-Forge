@@ -229,6 +229,79 @@ final class CraftingCpuReplay {
     }
 
     /**
+     * Populates a lightweight {@link AllocationPlan} for proven fast-path native acyclic plans that bypass
+     * iterative CPU replay, ensuring every completed plan carries a real {@link PlanVersionToken} and
+     * {@link RecipeTransition}-classified fixed steps.
+     */
+    static void recordFastPathAllocationPlan(CraftingPlan plan, CraftingCalculation calculation) {
+        if (!plan.allocationPlan().isEmpty()) {
+            return;
+        }
+        long netRev = calculation.getNetworkRevision();
+        long planRecipeVersion = RecipeVersionTracker.versionForPlan(plan.patternTimes());
+        var token = PlanVersionToken.forPlan(plan.patternTimes(), plan.usedItems(), netRev, planRecipeVersion);
+        var builder = AllocationPlan.builder(token);
+        int regionId = 0;
+        for (var it = Object2LongMaps.fastIterator(plan.patternTimes()); it.hasNext(); ) {
+            var entry = it.next();
+            var pattern = entry.getKey();
+            long total = entry.getLongValue();
+            if (total <= 0L) continue;
+            var transition = RecipeTransition.describe(pattern, null, true, netRev,
+                RecipeVersionTracker.versionForPattern(pattern));
+            var kind = transition.canBatch() ? AllocationPlan.RegionKind.FIXED_ACYCLIC
+                : AllocationPlan.RegionKind.DYNAMIC_SIMULATED;
+            var inputs = replayInputs(pattern);
+            var slots = new ObjectArrayList<List<GenericStack>>(inputs.length);
+            var consumed = new KeyCounter();
+            for (var input : inputs) {
+                var possible = input.possibleInputs();
+                if (possible.length == 0) {
+                    slots.add(List.of());
+                } else {
+                    var first = possible[0];
+                    long perCraft = LongMath.saturatedMultiply(first.amount(), input.getMultiplier());
+                    slots.add(List.of(new GenericStack(first.what(), perCraft)));
+                    addCounterSaturated(consumed, first.what(), perCraft, total);
+                }
+            }
+            var produced = new KeyCounter();
+            for (var out : read(pattern, pattern::getOutputs)) {
+                addCounterSaturated(produced, out.what(), out.amount(), total);
+            }
+            var regionDelta = new AEKey2LongMap.OpenHashMap();
+            consumed.forEach((k, amt) -> regionDelta.addTo(k, -amt));
+            produced.forEach(regionDelta::addTo);
+            var regionReq = KeyCounter.checked();
+            for (var dit = Object2LongMaps.fastIterator(regionDelta); dit.hasNext(); ) {
+                var de = dit.next();
+                if (de.getLongValue() < 0L) {
+                    regionReq.add(de.getKey(), -de.getLongValue());
+                }
+            }
+            builder.addStep(new AllocationPlan.BoundStep(pattern, total, slots, consumed, produced,
+                KeyCounter.checked(), kind));
+            builder.addRegion(new AllocationPlan.RegionSummary(regionId++, kind, List.of(pattern),
+                regionReq, regionDelta, kind == AllocationPlan.RegionKind.FIXED_ACYCLIC ? total : 1L));
+        }
+        plan.usedItems().forEach(builder::addRequiredStock);
+        plan.recordAllocationPlan(builder.build());
+    }
+
+    private static void addCounterSaturated(KeyCounter target, AEKey key, long perCraft, long crafts) {
+        if (perCraft <= 0L || crafts <= 0L) return;
+        long add = LongMath.saturatedMultiply(perCraft, crafts);
+        target.set(key, LongMath.saturatedAdd(target.get(key), add));
+    }
+
+    private boolean hasAnySubstitutingTask() {
+        for (int i = 0, n = this.tasks.size(); i < n; i++) {
+            if (((Task) this.taskElements[i]).substituting) return true;
+        }
+        return false;
+    }
+
+    /**
      * @return whether the CPU runs every craft of the plan and ends up with the requested output
      */
     static boolean runs(ICraftingPlan plan, CraftingCalculation calculation) throws InterruptedException {
@@ -247,6 +320,18 @@ final class CraftingCpuReplay {
         }
         replay = execute(plan, calculation, KeyCounter.checked(), false);
         boolean runs = replay.completed && replay.coversOutput(plan);
+        if (!runs && replay.hasAnySubstitutingTask()) {
+            var joint = new CraftingCpuReplay(calculation, plan, KeyCounter.checked());
+            joint.recordDispatchOrder = true;
+            joint.useHeuristicProtection = true;
+            joint.completed = joint.run(false);
+            if (joint.completed && joint.coversOutput(plan) && !joint.dispatchOrder.isEmpty()
+                && CraftingOrderReplay.requiredStock(plan, joint.dispatchOrder, calculation) != null) {
+                joint.exactCertificate = true;
+                replay = joint;
+                runs = true;
+            }
+        }
         if (runs) {
             replay.recordAllocations(plan);
             if (cache != null && plan instanceof CraftingPlan concrete) cache.remember(concrete, calculation);
@@ -745,6 +830,8 @@ final class CraftingCpuReplay {
                     consumeExactDemand(task, crafts);
                     repeatRemainders(task, crafts);
                     if (task.consumed != null) addEncodedInputs(task, task.consumed, crafts);
+                    recordBoundBatch(task, task.lastBoundSlotInputs, crafts, null, null, null,
+                        null, task.lastReturns, null);
                 }
                 for (int i = 0; i < combined.keys.length; i++) {
                     int id = combined.keys[i];
@@ -811,9 +898,25 @@ final class CraftingCpuReplay {
         }
     }
 
+    private RecipeTransition transitionOf(Task task) {
+        if (task.transition != null) {
+            return task.transition;
+        }
+        var rem = this.remainderAllocations.get(task.pattern);
+        boolean fixedAssembler = !(task.pattern instanceof IAssemblerPattern)
+            || task.lastAssemblerResult != null
+            || (task.pattern.getClass() == AECraftingPattern.class && task.demand != null);
+        long recipeVersion = RecipeVersionTracker.versionForPattern(task.pattern);
+        var described = RecipeTransition.describe(task.pattern, rem, fixedAssembler,
+            this.calculation.getNetworkRevision(), recipeVersion);
+        task.transition = described;
+        return described;
+    }
+
     private AllocationPlan buildAllocationPlan(CraftingPlan plan) {
+        long planRecipeVersion = RecipeVersionTracker.versionForPlan(plan.patternTimes());
         var token = PlanVersionToken.forPlan(plan.patternTimes(), plan.usedItems(),
-            this.calculation.getNetworkRevision(), 0L);
+            this.calculation.getNetworkRevision(), planRecipeVersion);
         var builder = AllocationPlan.builder(token);
         var groups = this.seeds.producerOrder();
         Object[] groupElements = groups.elements();
@@ -827,26 +930,15 @@ final class CraftingCpuReplay {
             if (groupSize > 1 || this.seeds.isCyclicPattern(firstPattern)) {
                 kind = AllocationPlan.RegionKind.CYCLIC_SCC;
             } else if (firstTask != null) {
-                boolean needsTransitionCheck = firstPattern instanceof IAssemblerPattern
-                    || PseudoPatternDetails.isPseudo(firstPattern)
-                    || firstTask.substituting
-                    || this.remainderAllocations.containsKey(firstPattern);
-                if (!needsTransitionCheck) {
+                var transition = transitionOf(firstTask);
+                if (transition.isUnknownConservative()) {
+                    kind = AllocationPlan.RegionKind.DYNAMIC_SIMULATED;
+                } else if (transition.canBatch() && !firstTask.substituting) {
                     kind = AllocationPlan.RegionKind.FIXED_ACYCLIC;
+                } else if (firstTask.substituting) {
+                    kind = AllocationPlan.RegionKind.SUBSTITUTION_SHARED;
                 } else {
-                    var rem = this.remainderAllocations.get(firstPattern);
-                    boolean fixedAssembler = !(firstPattern instanceof IAssemblerPattern)
-                        || firstTask.lastAssemblerResult != null
-                        || (firstPattern.getClass() == AECraftingPattern.class && firstTask.demand != null);
-                    var transition = RecipeTransition.describe(firstPattern, rem, fixedAssembler,
-                        this.calculation.getNetworkRevision(), 0L);
-                    if (transition.canBatch() && !firstTask.substituting) {
-                        kind = AllocationPlan.RegionKind.FIXED_ACYCLIC;
-                    } else if (firstTask.substituting) {
-                        kind = AllocationPlan.RegionKind.SUBSTITUTION_SHARED;
-                    } else {
-                        kind = AllocationPlan.RegionKind.DYNAMIC_SIMULATED;
-                    }
+                    kind = AllocationPlan.RegionKind.DYNAMIC_SIMULATED;
                 }
             } else {
                 kind = AllocationPlan.RegionKind.FIXED_ACYCLIC;
@@ -859,6 +951,29 @@ final class CraftingCpuReplay {
                 var task = this.allTasks.get(pattern);
                 if (task == null || task.total <= 0) continue;
                 regionPatterns.add(pattern);
+                if (task.boundBatches != null && !task.boundBatches.isEmpty()) {
+                    long boundSum = 0L;
+                    for (int b = 0, bCount = task.boundBatches.size(); b < bCount; b++) {
+                        boundSum = LongMath.saturatedAdd(boundSum, task.boundBatches.get(b).crafts);
+                    }
+                    if (boundSum == task.total) {
+                        for (int b = 0, bCount = task.boundBatches.size(); b < bCount; b++) {
+                            var batch = task.boundBatches.get(b);
+                            if (batch.crafts <= 0L) continue;
+                            var produced = new KeyCounter();
+                            for (int o = 0; o < task.outputCount; o++) {
+                                var out = (GenericStack) task.outputs[o];
+                                addCounterSaturated(produced, out.what(), out.amount(), batch.crafts);
+                            }
+                            builder.addStep(new AllocationPlan.BoundStep(pattern, batch.crafts, batch.slotInputs,
+                                batch.consumed, produced, batch.returned, kind));
+                            batch.consumed.forEach((k, amt) -> regionDelta.addTo(k, -amt));
+                            produced.forEach(regionDelta::addTo);
+                            batch.returned.forEach(regionDelta::addTo);
+                        }
+                        continue;
+                    }
+                }
                 List<List<GenericStack>> slotInputs;
                 if (task.lastAssemblerResult != null) {
                     slotInputs = task.lastAssemblerResult.inputs();
@@ -914,6 +1029,55 @@ final class CraftingCpuReplay {
             seedCounter.forEach(builder::addBootstrapSeed);
         }
         return builder.build();
+    }
+
+    private static void recordBoundBatch(Task task, @Nullable List<List<GenericStack>> slotInputs, long crafts,
+                                         @Nullable AEKey2LongMap unitConsumedMap,
+                                         @Nullable KeyCounter unitConsumedCounter,
+                                         @Nullable KeyCounter totalConsumedCounter,
+                                         @Nullable AEKey2LongMap unitReturnedMap,
+                                         @Nullable KeyCounter unitReturnedCounter,
+                                         @Nullable KeyCounter totalReturnedCounter) {
+        if (crafts <= 0L) return;
+        List<List<GenericStack>> resolvedSlots = slotInputs != null ? slotInputs : defaultSlotInputs(task);
+        if (task.boundBatches == null) {
+            task.boundBatches = new ObjectArrayList<>(2);
+        }
+        Task.BoundBatch target;
+        if (!task.boundBatches.isEmpty()) {
+            var tail = task.boundBatches.get(task.boundBatches.size() - 1);
+            if (tail.slotInputs.equals(resolvedSlots)) {
+                target = tail;
+            } else {
+                target = new Task.BoundBatch(resolvedSlots);
+                task.boundBatches.add(target);
+            }
+        } else {
+            target = new Task.BoundBatch(resolvedSlots);
+            task.boundBatches.add(target);
+        }
+        target.crafts = LongMath.saturatedAdd(target.crafts, crafts);
+        if (totalConsumedCounter != null) {
+            totalConsumedCounter.forEach((k, amt) -> addCounterSaturated(target.consumed, k, amt, 1L));
+        } else if (unitConsumedMap != null) {
+            unitConsumedMap.forEachEntry((k, amt) -> addCounterSaturated(target.consumed, k, amt, crafts));
+        } else if (unitConsumedCounter != null) {
+            unitConsumedCounter.forEach((k, amt) -> addCounterSaturated(target.consumed, k, amt, crafts));
+        } else {
+            for (var input : task.inputs) {
+                var possible = input.possibleInputs();
+                if (possible.length == 0) continue;
+                long perCraft = LongMath.saturatedMultiply(input.getMultiplier(), possible[0].amount());
+                addCounterSaturated(target.consumed, possible[0].what(), perCraft, crafts);
+            }
+        }
+        if (totalReturnedCounter != null) {
+            totalReturnedCounter.forEach((k, amt) -> addCounterSaturated(target.returned, k, amt, 1L));
+        } else if (unitReturnedMap != null) {
+            unitReturnedMap.forEachEntry((k, amt) -> addCounterSaturated(target.returned, k, amt, crafts));
+        } else if (unitReturnedCounter != null) {
+            unitReturnedCounter.forEach((k, amt) -> addCounterSaturated(target.returned, k, amt, crafts));
+        }
     }
 
     private static List<List<GenericStack>> defaultSlotInputs(Task task) {
@@ -1070,6 +1234,8 @@ final class CraftingCpuReplay {
         for (int i = 0, iLimit = this.tasks.size(); i < iLimit; i++) {
             var task = ((Task) this.taskElements[i]);
             var pattern = task.pattern;
+            var transition = transitionOf(task);
+            if (transition.isUnknownConservative()) return false;
             if (pattern instanceof IAssemblerPattern assembler) {
                 boolean hasFluidSub = read(assembler, assembler::canSubstituteFluids)
                     && (pattern.getClass() != AECraftingPattern.class
@@ -1476,6 +1642,8 @@ final class CraftingCpuReplay {
                 if (!batch.returned.isEmpty())
                     this.remainderAllocations.computeIfAbsent(task.pattern, p -> KeyCounter.checked())
                                              .addAll(batch.returned);
+                recordBoundBatch(task, next.inputs(), batch.crafts, null, null, batch.consumed,
+                    null, null, batch.returned);
                 task.remaining -= batch.crafts;
                 consumeExactDemand(task, batch.crafts);
                 exactFlags[0] = false;
@@ -1704,6 +1872,9 @@ final class CraftingCpuReplay {
     private boolean repeatIndependentCycle(Task task, Taken taken) {
         if (!this.independentCycleBatches || !taken.exact || task.remaining <= 0 || task.pattern instanceof IAssemblerPattern)
             return false;
+        var transition = transitionOf(task);
+        if (transition.isUnknownConservative()) return false;
+        if (!this.seeds.isCyclicPattern(task.pattern) && task.substituting) return false;
         for (var input : task.inputs) {
             if (candidates(input).size() != 1) return false;
         }
@@ -1759,6 +1930,8 @@ final class CraftingCpuReplay {
         consumeExactDemand(task, repeats);
         repeatRemainders(task, repeats);
         if (task.consumed != null) addEncodedInputs(task, task.consumed, repeats);
+        recordBoundBatch(task, task.lastBoundSlotInputs, repeats, taken.keys, null, null,
+            taken.containers, null, null);
         return true;
     }
 
@@ -1853,6 +2026,15 @@ final class CraftingCpuReplay {
                     addEncodedInputs(task, task.consumed, repeats);
                 }
             }
+            recordBoundBatch(task,
+                task.lastAssemblerResult != null ? task.lastAssemblerResult.inputs() : task.lastBoundSlotInputs,
+                repeats,
+                null,
+                task.lastAssemblerResult != null ? task.lastAssemblerResult.consumed() : null,
+                null,
+                null,
+                task.lastReturns,
+                null);
         }
         for (var iterator = Object2LongMaps.fastIterator(this.passDelta); iterator.hasNext(); ) {
             var entry = iterator.next();
@@ -1887,6 +2069,9 @@ final class CraftingCpuReplay {
             this.inventory.addTo(output.what(), output.amount());
             this.passDelta.addTo(output.what(), output.amount());
         }
+        recordBoundBatch(task,
+            task.lastAssemblerResult != null ? task.lastAssemblerResult.inputs() : task.lastBoundSlotInputs,
+            1L, taken.keys, null, null, taken.containers, null, null);
     }
 
     private void repeatRemainders(Task task, long repeats) {
@@ -2108,7 +2293,8 @@ final class CraftingCpuReplay {
                 Object[] optionElements = options.elements();
                 for (int candidateIndex = 0, candidateIndexLimit = options.size(); candidateIndex < candidateIndexLimit; candidateIndex++) {
                     var candidate = (GenericStack) optionElements[candidateIndex];
-                    long available = this.inventory.getLong(candidate.what()) - reserved.getLong(candidate.what());
+                    long available = this.inventory.getLong(candidate.what()) - reserved.getLong(candidate.what())
+                        - reserved(task, candidate.what());
                     long templates = Math.min(Math.max(0, available) / candidate.amount(), need);
                     if (templates > 0) {
                         reserved.addTo(candidate.what(), templates * candidate.amount());
@@ -2311,8 +2497,21 @@ final class CraftingCpuReplay {
         boolean substituting;
         @Nullable AEKey2LongMap ownExactUnitDemand;
         @Nullable List<List<GenericStack>> lastBoundSlotInputs;
+        @Nullable RecipeTransition transition;
+        @Nullable ObjectArrayList<BoundBatch> boundBatches;
         AEKey2LongMap idlePrefix;
         private Long2ObjectOpenHashMap<CraftingDispatchOrder.Step> batchSteps;
+
+        private static final class BoundBatch {
+            final List<List<GenericStack>> slotInputs;
+            long crafts;
+            final KeyCounter consumed = new KeyCounter();
+            final KeyCounter returned = new KeyCounter();
+
+            BoundBatch(List<List<GenericStack>> slotInputs) {
+                this.slotInputs = slotInputs;
+            }
+        }
         Task(IPatternDetails pattern, long remaining) {
             this.pattern = pattern;
             this.singleStep = new CraftingDispatchOrder.Step(pattern, 1);

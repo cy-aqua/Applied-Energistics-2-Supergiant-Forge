@@ -1,5 +1,6 @@
 package ae2.crafting;
 
+import ae2.api.crafting.IAssemblerPattern;
 import ae2.api.crafting.IPatternDetails;
 import ae2.api.stacks.AEItemKey;
 import ae2.api.stacks.AEKey;
@@ -280,6 +281,202 @@ class UnifiedPlanCoreTest extends CraftingRecipeTestSupport {
             }
         }
         assertTrue(foundCyclic, "AllocationPlan must classify the 2-pattern loop as CYCLIC_SCC");
+    }
+
+    @Test
+    void productionPlanningPausesAndResumesAcrossSimulateForSlicesAndCleansUpOnCancel() throws Exception {
+        var f = new Fixture();
+        var out = item(Items.GOLDEN_APPLE);
+
+        // Build a 4-slot substituting recipe with multiple candidates per slot and a deliberate slow custom matches()
+        // so that a 200us planning slice quantum forces genuine multi-slice suspension and resumption.
+        var variants = new AEItemKey[4];
+        for (int i = 0; i < variants.length; i++) {
+            var s = new ItemStack(Items.PAPER);
+            var tag = new net.minecraft.nbt.NBTTagCompound();
+            tag.setString("k", "slice_v" + i);
+            s.setTagCompound(tag);
+            variants[i] = AEItemKey.of(s);
+            f.stock(variants[i], 4);
+        }
+        var targetKey = variants[3];
+        var id = new ResourceLocation("ae2", "unified_slice_resume_" + UUID.randomUUID().toString().replace("-", ""));
+        var stacks = new ItemStack[variants.length];
+        for (int i = 0; i < variants.length; i++) stacks[i] = variants[i].toStack();
+        var ingredients = NonNullList.withSize(4, Ingredient.fromStacks(stacks));
+        var slowRecipe = new ShapedRecipes("test", 2, 2, ingredients, out.toStack()) {
+            @Override
+            public boolean matches(net.minecraft.inventory.InventoryCrafting inv, net.minecraft.world.World world) {
+                long until = System.nanoTime() + 120_000L;
+                while (System.nanoTime() < until) {
+                    Thread.onSpinWait();
+                }
+                int[] gridSlots = {0, 1, 3, 4};
+                for (int slotIdx : gridSlots) {
+                    var stack = inv.getStackInSlot(slotIdx);
+                    if (stack.isEmpty() || !targetKey.matches(stack)) return false;
+                }
+                return true;
+            }
+        }.setRegistryName(id);
+        ForgeRegistries.RECIPES.register(slowRecipe);
+        var grid = new ItemStack[9];
+        Arrays.fill(grid, ItemStack.EMPTY);
+        grid[0] = variants[0].toStack();
+        grid[1] = variants[0].toStack();
+        grid[3] = variants[0].toStack();
+        grid[4] = variants[0].toStack();
+        var encoded = new ItemStack(Items.PAPER);
+        AECraftingPattern.encode(encoded, slowRecipe, grid, out.toStack(), true, false);
+        var pattern = new AECraftingPattern(AEItemKey.of(encoded), CraftingTestNetwork.world());
+        f.net.addPattern(pattern, 0);
+
+        CraftingAssemblerSimulation.setPlanningSliceQuantumNanosForTest(250_000L);
+        CraftingAssemblerSimulation.setSelectionTimeBudgetNanosForTest(5_000_000_000L);
+        try {
+            var calc = f.net.calculation(out, 1L);
+            var worker = new java.util.concurrent.FutureTask<>(calc::run);
+            var thread = new Thread(worker, "unified-slice-resume-test");
+            thread.start();
+            int ticks = 0;
+            while (!worker.isDone() && ticks < 2000) {
+                calc.simulateFor(500);
+                ticks++;
+            }
+            var plan = worker.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertFalse(plan.simulation(), "Resumable multi-slice planning must solve cleanly");
+            assertEquals(1L, plan.patternTimes().getLong(pattern));
+            var sim = calc.assemblerSimulation(pattern);
+            assertTrue(sim.planningSlicePauseCount() > 0L,
+                "Expected real simulateFor slices to pause ResumableGridSearch at least once");
+            assertTrue(sim.planningSliceResumeCount() > 0L,
+                "Expected real simulateFor slices to resume ResumableGridSearch from saved stack");
+            assertEquals(0, sim.suspendedPlanningSearchCount(),
+                "Completed calculation must clean up all suspended searches");
+            assertEquals(PlanVersionToken.UNKNOWN_VERSION, AllocationPlan.forPlan(plan).versionToken().recipeVersion(),
+                "Custom matches() recipe must conservatively carry UNKNOWN_VERSION rather than a constant");
+
+            // Cancellation mid-search must also roll back and clear all suspended searches.
+            var cancelCalc = f.net.calculation(out, 1L);
+            var cancelFuture = new java.util.concurrent.FutureTask<>(cancelCalc::run);
+            var cancelThread = new Thread(cancelFuture, "unified-slice-cancel-test");
+            cancelThread.start();
+            cancelCalc.simulateFor(500);
+            cancelCalc.cancel();
+            try {
+                cancelFuture.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException ignored) {
+                // expected on cancellation
+            }
+            assertEquals(0, cancelCalc.assemblerSimulation(pattern).suspendedPlanningSearchCount(),
+                "Cancelled calculation must clean up all suspended searches");
+        } finally {
+            CraftingAssemblerSimulation.setPlanningSliceQuantumNanosForTest(-1L);
+            CraftingAssemblerSimulation.setSelectionTimeBudgetNanosForTest(-1L);
+        }
+    }
+
+    @Test
+    void recipeGenerationBumpTriggersRealRecomputeAndUnknownRecipesStayConservative() throws Exception {
+        var net = new CraftingTestNetwork();
+        var a = CraftingTestNetwork.key("ver_a");
+        var b = CraftingTestNetwork.key("ver_b");
+        var out = CraftingTestNetwork.key("ver_out");
+        var p = net.pattern("ver_p", CraftingTestNetwork.of("ver_a", 1, "ver_b", 1),
+            CraftingTestNetwork.of("ver_out", 1));
+        net.store(a, 4);
+        net.store(b, 4);
+
+        long genBefore = RecipeVersionTracker.currentGeneration();
+        assertTrue(genBefore >= 1L, "RecipeVersionTracker generation must start positive, never hardcoded 0");
+        assertEquals(genBefore, RecipeVersionTracker.versionForPattern(p));
+
+        var plan = net.plan(out, 2);
+        assertFalse(plan.simulation());
+        var allocPlan = AllocationPlan.forPlan(plan);
+        assertEquals(genBefore, allocPlan.versionToken().recipeVersion(),
+            "Deterministic processing plan must carry real positive recipe generation");
+        assertTrue(allocPlan.versionToken().isFullyVerifiable());
+
+        // Bumping recipe generation invalidates prior token under isStructureValidAgainst / isValidAgainst
+        long genAfter = RecipeVersionTracker.bumpRecipeVersion();
+        assertTrue(genAfter > genBefore);
+        var liveToken = PlanVersionToken.forPlan(plan.patternTimes(), plan.usedItems(),
+            allocPlan.versionToken().networkRevision(), genAfter);
+        assertFalse(allocPlan.versionToken().isStructureValidAgainst(liveToken));
+        assertFalse(allocPlan.versionToken().isValidAgainst(liveToken));
+
+        // Unknown/foreign assembler pattern conservatively receives UNKNOWN_VERSION (-1L)
+        var foreign = new IAssemblerPattern() {
+            public AEItemKey getDefinition() { return p.getDefinition(); }
+            public IPatternDetails.IInput[] getInputs() { return p.getInputs(); }
+            public List<GenericStack> getOutputs() { return p.getOutputs(); }
+            public boolean canSubstitute() { return true; }
+            public boolean canSubstituteFluids() { return false; }
+            public boolean isSlotEnabled(int slot) { return slot == 0; }
+            public boolean isItemValid(int slot, AEItemKey key, net.minecraft.world.World world) { return false; }
+            public void fillCraftingGrid(KeyCounter[] table, IAssemblerPattern.CraftingGridAccessor grid) {}
+            public ItemStack assemble(net.minecraft.inventory.InventoryCrafting grid, net.minecraft.world.World world) {
+                return ItemStack.EMPTY;
+            }
+        };
+        assertEquals(PlanVersionToken.UNKNOWN_VERSION, RecipeVersionTracker.versionForPattern(foreign));
+        var foreignTransition = RecipeTransition.describe(foreign, null, true, 1L);
+        assertTrue(foreignTransition.isUnknownConservative());
+        assertEquals(PlanVersionToken.UNKNOWN_VERSION, foreignTransition.versionToken().recipeVersion());
+        assertFalse(foreignTransition.versionToken().isFullyVerifiable());
+    }
+
+    @Test
+    void productionJointSubstitutionProtectsUnproducedExactInputAndRecordsHeterogeneousBatches() {
+        // Case 1: subPattern (a|b -> mid) feeds exactPattern (a + mid -> out) with stock {a=1, b=1}.
+        // Production planning + CraftingSeedReservations.ExactClaims must protect 'a' so subPattern takes 'b'.
+        var net = new CraftingTestNetwork();
+        var sub = net.pattern("joint_sub", CraftingTestNetwork.of("joint_a|joint_b", 1),
+            CraftingTestNetwork.of("joint_mid", 1));
+        var exact = net.pattern("joint_exact", CraftingTestNetwork.of("joint_a", 1, "joint_mid", 1),
+            CraftingTestNetwork.of("joint_out", 1));
+        net.store("joint_a", 1);
+        net.store("joint_b", 1);
+        var plan = net.plan("joint_out", 1);
+        assertFalse(plan.simulation(),
+            "Production planner must solve shared-stock substitution cleanly; used="
+                + CraftingPlanningTestSupport.amounts(plan.usedItems())
+                + " missing=" + CraftingPlanningTestSupport.amounts(plan.missingItems())
+                + " times=" + plan.patternTimes());
+        assertNull(CraftingTestNetwork.replay(plan), "Plan must replay cleanly without deadlock");
+        var subBindings = AllocationPlan.forPlan(plan).bindingsFor(sub);
+        assertEquals(1, subBindings.size());
+        assertEquals(CraftingTestNetwork.key("joint_b"), subBindings.get(0).slotInputs().get(0).get(0).what(),
+            "Sub pattern must be bound to joint_b, preserving joint_a for exact consumer");
+
+        // Case 2: Fallback when only joint_a is in stock (joint_a=2, joint_b=0) must STILL succeed.
+        var fallbackNet = new CraftingTestNetwork();
+        fallbackNet.pattern("joint_sub", CraftingTestNetwork.of("joint_a|joint_b", 1),
+            CraftingTestNetwork.of("joint_mid", 1));
+        fallbackNet.pattern("joint_exact", CraftingTestNetwork.of("joint_a", 1, "joint_mid", 1),
+            CraftingTestNetwork.of("joint_out", 1));
+        fallbackNet.store("joint_a", 2);
+        var fallbackPlan = fallbackNet.plan("joint_out", 1);
+        assertFalse(fallbackPlan.simulation(), "Must never drop feasible solution when only primary key exists");
+        assertNull(CraftingTestNetwork.replay(fallbackPlan));
+
+        // Case 3: Heterogeneous per-batch bindings for the SAME pattern (2x alt_a then 2x alt_b).
+        var heteroNet = new CraftingTestNetwork();
+        var heteroPattern = heteroNet.pattern("hetero_p",
+            CraftingTestNetwork.of("het_a|het_b", 1), CraftingTestNetwork.of("het_out", 1));
+        heteroNet.store("het_a", 2);
+        heteroNet.store("het_b", 2);
+        var heteroPlan = heteroNet.plan("het_out", 4);
+        assertFalse(heteroPlan.simulation());
+        assertNull(CraftingTestNetwork.replay(heteroPlan));
+        var heteroSteps = AllocationPlan.forPlan(heteroPlan).bindingsFor(heteroPattern);
+        assertEquals(2, heteroSteps.size(),
+            "Same pattern consuming 2x het_a then 2x het_b must record 2 ordered heterogeneous BoundSteps");
+        assertEquals(2L, heteroSteps.get(0).crafts());
+        assertEquals(CraftingTestNetwork.key("het_a"), heteroSteps.get(0).slotInputs().get(0).get(0).what());
+        assertEquals(2L, heteroSteps.get(1).crafts());
+        assertEquals(CraftingTestNetwork.key("het_b"), heteroSteps.get(1).slotInputs().get(0).get(0).what());
     }
 
     private static AEItemKey encodeProcessing(List<GenericStack> inputs, List<GenericStack> outputs) {

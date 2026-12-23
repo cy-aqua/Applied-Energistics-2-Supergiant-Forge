@@ -119,11 +119,16 @@ public final class CraftingSeedReservations {
     }
 
     static @Nullable ExactClaims exactClaims(Collection<IPatternDetails> active, ToLongFunction<IPatternDetails> remaining) {
-        // Protect exact non-assembler intermediates whose key shares a fuzzy group with a substituting
-        // IAssemblerPattern in the same plan (e.g. same-tier ore-dict self-containment where an upstream
-        // circuit is both an exact input of an upgrade recipe and a valid substitute of the root assembler).
+        // 1) Protect exact non-assembler intermediates whose key shares a fuzzy group with a substituting
+        //    IAssemblerPattern in the same plan (e.g. same-tier ore-dict self-containment).
+        // 2) Protect unproduced exact inputs from substituting non-assembler patterns (multi-candidate slots):
+        //    because no active pattern produces or returns that key, the exact consumer's remaining demand
+        //    is a strict lower bound on total consumption of that key and reserving it can never block a
+        //    feasible schedule.
         ObjectOpenHashSet<IPatternDetails> subAssemblers = null;
         ObjectOpenHashSet<Object> subFuzzyGroups = null;
+        ObjectOpenHashSet<IPatternDetails> subProcessing = null;
+        ObjectOpenHashSet<AEKey> subProcessingKeys = null;
         for (var pattern : active) {
             if (pattern instanceof IAssemblerPattern assembler
                 && Boolean.TRUE.equals(CraftingCpuReplay.read(assembler, assembler::canSubstitute))) {
@@ -137,41 +142,95 @@ public final class CraftingSeedReservations {
                         subFuzzyGroups.add(possible.what().getPrimaryKey());
                     }
                 }
-            }
-        }
-        if (subAssemblers != null) {
-            Object2ObjectOpenHashMap<AEKey, ObjectArrayList<Claim>> exactClaims = null;
-            for (var pattern : active) {
-                if (pattern instanceof IAssemblerPattern || ae2.helpers.patternprovider.PseudoPatternDetails.isPseudo(pattern)) {
-                    continue;
-                }
+            } else if (!(pattern instanceof IAssemblerPattern)
+                && !ae2.helpers.patternprovider.PseudoPatternDetails.isPseudo(pattern)) {
                 for (var input : CraftingCpuReplay.replayInputs(pattern)) {
                     var possible = input.possibleInputs();
-                    if (possible.length != 1 || possible[0].amount() <= 0 || input.getMultiplier() <= 0) continue;
-                    var key = possible[0].what();
-                    if (!subFuzzyGroups.contains(key.getPrimaryKey())) continue;
-                    long perCraft = KeyAmounts.multiply(key, possible[0].amount(), input.getMultiplier());
-                    if (exactClaims == null) exactClaims = new Object2ObjectOpenHashMap<>(4);
-                    exactClaims.computeIfAbsent(key, k -> new ObjectArrayList<>(2)).add(new Claim(pattern, perCraft));
+                    if (possible.length > 1) {
+                        if (subProcessing == null) {
+                            subProcessing = new ObjectOpenHashSet<>(2);
+                            subProcessingKeys = new ObjectOpenHashSet<>(4);
+                        }
+                        subProcessing.add(pattern);
+                        for (var stack : possible) {
+                            subProcessingKeys.add(stack.what());
+                        }
+                    }
                 }
             }
-            if (exactClaims != null) return new ExactClaims(subAssemblers, exactClaims, remaining);
+        }
+        if (subAssemblers == null && subProcessing == null) {
+            return null;
+        }
+        ObjectOpenHashSet<AEKey> producedOrReturned = null;
+        if (subProcessing != null) {
+            producedOrReturned = new ObjectOpenHashSet<>(active.size());
+            for (var pattern : active) {
+                for (var out : CraftingCpuReplay.read(pattern, pattern::getOutputs)) {
+                    producedOrReturned.add(out.what());
+                }
+                for (var key : returnedInputs(pattern).keySet()) {
+                    producedOrReturned.add(key);
+                }
+            }
+        }
+        Object2ObjectOpenHashMap<AEKey, ObjectArrayList<Claim>> assemblerByKey = null;
+        Object2ObjectOpenHashMap<AEKey, ObjectArrayList<Claim>> processingByKey = null;
+        for (var pattern : active) {
+            if (pattern instanceof IAssemblerPattern || ae2.helpers.patternprovider.PseudoPatternDetails.isPseudo(pattern)) {
+                continue;
+            }
+            for (var input : CraftingCpuReplay.replayInputs(pattern)) {
+                var possible = input.possibleInputs();
+                if (possible.length != 1 || possible[0].amount() <= 0 || input.getMultiplier() <= 0) continue;
+                var key = possible[0].what();
+                long perCraft = KeyAmounts.multiply(key, possible[0].amount(), input.getMultiplier());
+                if (subFuzzyGroups != null && subFuzzyGroups.contains(key.getPrimaryKey())) {
+                    if (assemblerByKey == null) assemblerByKey = new Object2ObjectOpenHashMap<>(4);
+                    assemblerByKey.computeIfAbsent(key, k -> new ObjectArrayList<>(2)).add(new Claim(pattern, perCraft));
+                }
+                if (subProcessingKeys != null && subProcessingKeys.contains(key)
+                    && (producedOrReturned == null || !producedOrReturned.contains(key))) {
+                    if (processingByKey == null) processingByKey = new Object2ObjectOpenHashMap<>(4);
+                    processingByKey.computeIfAbsent(key, k -> new ObjectArrayList<>(2)).add(new Claim(pattern, perCraft));
+                }
+            }
+        }
+        if (assemblerByKey != null || processingByKey != null) {
+            return new ExactClaims(subAssemblers, assemblerByKey, subProcessing, processingByKey, remaining);
         }
         return null;
     }
 
-    record ExactClaims(ObjectOpenHashSet<IPatternDetails> assemblers,
-                       Object2ObjectOpenHashMap<AEKey, ObjectArrayList<Claim>> byKey,
+    record ExactClaims(@Nullable ObjectOpenHashSet<IPatternDetails> assemblers,
+                       @Nullable Object2ObjectOpenHashMap<AEKey, ObjectArrayList<Claim>> assemblerByKey,
+                       @Nullable ObjectOpenHashSet<IPatternDetails> substitutingProcessing,
+                       @Nullable Object2ObjectOpenHashMap<AEKey, ObjectArrayList<Claim>> processingByKey,
                        ToLongFunction<IPatternDetails> remaining) {
-        long reserved(AEKey key) {
-            var claims = byKey.get(key);
+        boolean appliesTo(IPatternDetails consumer) {
+            return (assemblers != null && assemblerByKey != null && assemblers.contains(consumer))
+                || (substitutingProcessing != null && processingByKey != null && substitutingProcessing.contains(consumer));
+        }
+
+        long reserved(IPatternDetails consumer, AEKey key) {
             long total = 0;
-            if (claims != null) {
-                for (int i = 0, n = claims.size(); i < n; i++) {
-                    var claim = claims.get(i);
-                    long count = remaining.applyAsLong(claim.pattern);
-                    if (count > 0) total = LongMath.saturatedAdd(total, LongMath.saturatedMultiply(claim.amount, count));
-                }
+            if (assemblers != null && assemblerByKey != null && assemblers.contains(consumer)) {
+                total = Math.max(total, sumClaims(assemblerByKey.get(key), consumer));
+            }
+            if (substitutingProcessing != null && processingByKey != null && substitutingProcessing.contains(consumer)) {
+                total = Math.max(total, sumClaims(processingByKey.get(key), consumer));
+            }
+            return total;
+        }
+
+        private long sumClaims(@Nullable ObjectArrayList<Claim> claims, IPatternDetails consumer) {
+            if (claims == null) return 0;
+            long total = 0;
+            for (int i = 0, n = claims.size(); i < n; i++) {
+                var claim = claims.get(i);
+                if (claim.pattern == consumer) continue;
+                long count = remaining.applyAsLong(claim.pattern);
+                if (count > 0) total = LongMath.saturatedAdd(total, LongMath.saturatedMultiply(claim.amount, count));
             }
             return total;
         }
@@ -299,8 +358,8 @@ public final class CraftingSeedReservations {
 
     public long reserved(IPatternDetails consumer, AEKey key) {
         long res = reservedSeed(consumer, key);
-        if (this.assemblerExactClaims != null && this.assemblerExactClaims.assemblers.contains(consumer)) {
-            res = Math.max(res, this.assemblerExactClaims.reserved(key));
+        if (this.assemblerExactClaims != null && this.assemblerExactClaims.appliesTo(consumer)) {
+            res = Math.max(res, this.assemblerExactClaims.reserved(consumer, key));
         }
         return res;
     }
@@ -346,13 +405,17 @@ public final class CraftingSeedReservations {
      * Offline ordered replay can stage a whole component before releasing its circulating stock to outsiders.
      */
     long reservedForPlanning(IPatternDetails consumer, AEKey key) {
-        var seed = this.seeds.get(key);
-        if (seed == null || this.components.getInt(consumer) == seed.component) return 0;
         long total = 0;
-        for (int i = 0; i < seed.claimCount; i++) {
-            var claim = (Claim) seed.claimElements[i];
-            total = LongMath.saturatedAdd(total,
-                LongMath.saturatedMultiply(claim.amount, Math.max(0, remaining.applyAsLong(claim.pattern))));
+        var seed = this.seeds.get(key);
+        if (seed != null && this.components.getInt(consumer) != seed.component) {
+            for (int i = 0; i < seed.claimCount; i++) {
+                var claim = (Claim) seed.claimElements[i];
+                total = LongMath.saturatedAdd(total,
+                    LongMath.saturatedMultiply(claim.amount, Math.max(0, remaining.applyAsLong(claim.pattern))));
+            }
+        }
+        if (this.assemblerExactClaims != null && this.assemblerExactClaims.appliesTo(consumer)) {
+            total = Math.max(total, this.assemblerExactClaims.reserved(consumer, key));
         }
         return total;
     }
@@ -387,7 +450,7 @@ public final class CraftingSeedReservations {
 
     static ICraftingInventory protect(IPatternDetails consumer, ICraftingInventory inventory,
                                       @Nullable CraftingSeedReservations cycles, @Nullable ExactClaims exact) {
-        boolean protectExact = exact != null && exact.assemblers.contains(consumer);
+        boolean protectExact = exact != null && exact.appliesTo(consumer);
         if (!protectExact && (cycles == null || cycles.seeds.isEmpty())) return inventory;
         return new ICraftingInventory() {
             @Override
@@ -398,7 +461,7 @@ public final class CraftingSeedReservations {
             @Override
             public long extract(AEKey what, long amount, Actionable mode) {
                 long reserve = cycles == null ? 0 : cycles.reservedSeed(consumer, what);
-                if (protectExact) reserve = Math.max(reserve, exact.reserved(what));
+                if (protectExact) reserve = Math.max(reserve, exact.reserved(consumer, what));
                 if (reserve > 0) {
                     amount = Math.clamp(inventory.extract(what, Long.MAX_VALUE, Actionable.SIMULATE) - reserve, 0, amount);
                 }

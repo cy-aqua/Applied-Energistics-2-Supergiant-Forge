@@ -179,6 +179,7 @@ public class CraftingCalculation {
     // Published under monitor. The worker stays parked until the tick thread finishes this callback.
     private @Nullable MainThreadTask<?> mainThreadTask;
     private int localReplans;
+    private int versionRecomputeCount;
     private @Nullable CraftingTreeNode tree;
     private Reference2LongOpenHashMap<IPatternDetails> minimumPatternCrafts = new Reference2LongOpenHashMap<>();
     private @Nullable Map<AEKey, List<IPatternDetails>> additionalPatternsByOutput;
@@ -1135,6 +1136,7 @@ public class CraftingCalculation {
         this.recursiveReserveCandidates.clear();
         this.recursiveDisplayRequests.clear();
         this.graph = null;
+        clearSuspendedAssemblerSearches();
     }
 
     @Nullable
@@ -1402,6 +1404,46 @@ public class CraftingCalculation {
         return Math.max(0L, this.wallDeadline - System.nanoTime());
     }
 
+    boolean hasActiveTimeSlice() {
+        synchronized (this.monitor) {
+            return this.running && this.watch.isRunning() && this.time > 0 && this.time < Integer.MAX_VALUE;
+        }
+    }
+
+    long remainingSliceNanos() {
+        synchronized (this.monitor) {
+            if (!this.running || !this.watch.isRunning() || this.time <= 0 || this.time == Integer.MAX_VALUE) {
+                return Long.MAX_VALUE;
+            }
+            long elapsedMicros = this.watch.elapsed(TimeUnit.MICROSECONDS);
+            return Math.max(0L, (long) this.time - elapsedMicros) * 1_000L;
+        }
+    }
+
+    void yieldTimeSlice() throws InterruptedException {
+        this.incTime = Integer.MAX_VALUE;
+        synchronized (this.monitor) {
+            if (this.running) {
+                this.running = false;
+                if (this.watch.isRunning()) {
+                    this.watch.stop();
+                }
+                this.monitor.notify();
+            }
+        }
+        handlePausing();
+    }
+
+    void clearSuspendedAssemblerSearches() {
+        for (var sim : this.assemblerSimulations.values()) {
+            sim.clearSuspendedSearches();
+        }
+    }
+
+    int getVersionRecomputeCount() {
+        return this.versionRecomputeCount;
+    }
+
     static @Nullable CraftingCalculation activeCalculation() {
         return ACTIVE_CALCULATION.get();
     }
@@ -1473,6 +1515,7 @@ public class CraftingCalculation {
     }
 
     private void finish() {
+        clearSuspendedAssemblerSearches();
         synchronized (this.monitor) {
             this.running = false;
             this.done = true;
@@ -1596,11 +1639,39 @@ public class CraftingCalculation {
             long planningNanos;
             long performanceLoggingNanos;
             try {
+                long initialNetRev = getNetworkRevision();
+                long initialRecipeGen = RecipeVersionTracker.currentGeneration();
                 plan = isPerformanceTrackingEnabled() ? timed("compute-plan", this::computePlan) : computePlan();
                 if (plan instanceof CraftingPlan craftingPlan) {
                     var repaired = isPerformanceTrackingEnabled()
                         ? timed("repair-plan", () -> repairPlan(craftingPlan)) : repairPlan(craftingPlan);
-                    plan = this.simRequester instanceof BatchCraftingRequest batch ? batch.finish(repaired) : repaired;
+                    if ((getNetworkRevision() != initialNetRev
+                        || RecipeVersionTracker.currentGeneration() != initialRecipeGen)
+                        && !this.cancelled && !isTimeLimitExceeded()) {
+                        this.versionRecomputeCount++;
+                        this.patternCache.clear();
+                        this.expandedPatternNetOutputCache.clear();
+                        this.patternOutputCountCache.clear();
+                        this.patternInputCountCache.clear();
+                        this.plansKnownToRun.clear();
+                        this.assemblerSimulations.values().forEach(CraftingAssemblerSimulation::clearSuspendedSearches);
+                        resetAttemptState();
+                        var recomputed = isPerformanceTrackingEnabled()
+                            ? timed("compute-plan", this::computePlan) : computePlan();
+                        if (recomputed instanceof CraftingPlan recomputedPlan) {
+                            repaired = isPerformanceTrackingEnabled()
+                                ? timed("repair-plan", () -> repairPlan(recomputedPlan)) : repairPlan(recomputedPlan);
+                        } else {
+                            plan = recomputed;
+                            repaired = null;
+                        }
+                    }
+                    if (repaired != null) {
+                        plan = this.simRequester instanceof BatchCraftingRequest batch
+                            ? batch.finish(repaired) : repaired;
+                    } else {
+                        validateAmounts(plan);
+                    }
                 } else {
                     validateAmounts(plan);
                 }
@@ -2796,7 +2867,9 @@ public class CraftingCalculation {
         if (exactIndexedOutputs) plan.recordIndexedOutputAmounts(indexed);
         // The graph proves balance for native acyclic plans. Assembler callbacks can still reject their fixed inputs.
         if (!topology.isCondensed() && !hasLocalUnits && !hasLocalComponents
+            && (plan.missingItems().isEmpty() || !CraftingPlanCompactor.hasFlexibleOrCyclicPatterns(plan))
             && (exactIndexedOutputs || CraftingCpuReplay.validatesNativeRecipes(plan, this))) {
+            CraftingCpuReplay.recordFastPathAllocationPlan(plan, this);
             this.plansKnownToRun.add(plan);
         }
         return plan;

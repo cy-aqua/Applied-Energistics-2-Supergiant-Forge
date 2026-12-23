@@ -74,6 +74,14 @@ public final class RecipeTransition {
     public static RecipeTransition describe(IPatternDetails pattern,
                                             @Nullable KeyCounter defaultAssemblerRemainders,
                                             boolean fixedAssemblerResult,
+                                            long networkRevision) {
+        return describe(pattern, defaultAssemblerRemainders, fixedAssemblerResult,
+            networkRevision, RecipeVersionTracker.versionForPattern(pattern));
+    }
+
+    public static RecipeTransition describe(IPatternDetails pattern,
+                                            @Nullable KeyCounter defaultAssemblerRemainders,
+                                            boolean fixedAssemblerResult,
                                             long networkRevision,
                                             long recipeVersion) {
         Objects.requireNonNull(pattern, "pattern");
@@ -234,7 +242,10 @@ public final class RecipeTransition {
             reason = isAssembler ? "fixed-native-assembler" : "fixed-processing";
         }
 
-        var token = PlanVersionToken.forPattern(pattern, null, networkRevision, recipeVersion);
+        long effectiveRecipeVersion = recipeVersion == 0L
+            ? RecipeVersionTracker.versionForPattern(pattern)
+            : recipeVersion;
+        var token = PlanVersionToken.forPattern(pattern, null, networkRevision, effectiveRecipeVersion);
 
         return new RecipeTransition(
             pattern,
@@ -282,6 +293,10 @@ public final class RecipeTransition {
 
     public boolean canBatch() {
         return this.batchability == Batchability.FIXED_BATCHABLE;
+    }
+
+    public boolean isUnknownConservative() {
+        return this.batchability == Batchability.UNKNOWN_CONSERVATIVE;
     }
 
     public PlanVersionToken versionToken() {

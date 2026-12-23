@@ -347,6 +347,18 @@ public class AECraftingPattern implements IAssemblerPattern {
     }
 
     /**
+     * Whether {@link ForgeRegistries#RECIPES} still maps this pattern's recipe ID to the exact {@link IRecipe}
+     * instance captured at decode time. Returns {@code false} if the recipe was removed or replaced at runtime.
+     */
+    public boolean isRecipeRegistrationCurrent() {
+        if (ForgeRegistries.RECIPES == null) {
+            return false;
+        }
+        var id = this.recipe.getRegistryName();
+        return id != null && ForgeRegistries.RECIPES.getValue(id) == this.recipe;
+    }
+
+    /**
      * Whether any input slot actually substituted a fluid bucket with an {@link AEFluidKey}.
      * When false, the {@code canSubstituteFluids} flag has no runtime effect on this pattern.
      */

@@ -19,6 +19,7 @@ package ae2.crafting.execution;
 
 import ae2.api.config.Actionable;
 import ae2.api.config.PowerMultiplier;
+import ae2.api.crafting.IAssemblerPattern;
 import ae2.api.crafting.IPatternDetails;
 import ae2.api.features.IPlayerRegistry;
 import ae2.api.networking.IGrid;
@@ -40,6 +41,8 @@ import ae2.core.network.clientbound.CraftingJobStatusPacket;
 import ae2.crafting.BatchCraftingPlan;
 import ae2.crafting.CraftingAssemblerSimulation;
 import ae2.crafting.CraftingLink;
+import ae2.crafting.PlanVersionToken;
+import ae2.crafting.RecipeVersionTracker;
 import ae2.crafting.TemporaryProviderCarrier;
 import ae2.crafting.inv.ICraftingInventory;
 import ae2.crafting.inv.ListCraftingInventory;
@@ -353,6 +356,7 @@ public class CraftingCpuLogic {
         // Extract everything available now; unresolved missing ingredients will be captured by the CPU later.
         var remainingMissingItems = CraftingCpuHelper.extractInitialItems(plan, grid, inventory, src);
         committed.addMissingItems(remainingMissingItems);
+        validateAllocationVersionOnSubmit(committed, grid, remainingMissingItems);
         this.job = committed;
         invalidatePendingOutputSnapshot();
         this.submissionSavePending = true;
@@ -620,7 +624,9 @@ public class CraftingCpuLogic {
         try {
             long budget = resolveDispatchTimeBudgetNanos();
             if (budget <= 0) return dispatchCrafting(job, maxPatterns, energyService, level, providersForPattern);
+            long liveNetRev = Math.max(0L, currentNetworkRevision());
             return CraftingAssemblerSimulation.duringDispatch(System.nanoTime() + budget,
+                job.dispatchSearchSession(), liveNetRev,
                 () -> dispatchCrafting(job, maxPatterns, energyService, level, providersForPattern));
         } finally {
             this.executingCrafting = false;
@@ -735,6 +741,7 @@ public class CraftingCpuLogic {
         ICraftingInventory taskInventory = finalOutputPseudoPattern && job.isTemporaryPattern(details)
             ? new RealInputTrackingInventoryView(protectedInventory)
             : protectedInventory;
+        validateAllocationVersionForDispatch(job, details);
         maxMultiplier = CraftingCpuHelper.getMaxExtractablePatternMultiplier(details, taskInventory, level,
             maxMultiplier, job.preferredSlotInputs(details));
         if (maxMultiplier <= 0) {
@@ -771,11 +778,17 @@ public class CraftingCpuLogic {
         ICraftingInventory taskInventory = finalOutputPseudoPattern && job.isTemporaryPattern(details)
             ? new RealInputTrackingInventoryView(protectedInventory)
             : protectedInventory;
+        validateAllocationVersionForDispatch(job, details);
+        var preferredSlots = job.preferredSlotInputs(details);
         @Nullable
         var craftingContainer = CraftingCpuHelper.extractPatternInputs(details, taskInventory, level,
-            expectedOutputs, expectedContainerItems, multiplier, job.preferredSlotInputs(details));
+            expectedOutputs, expectedContainerItems, multiplier, preferredSlots);
         if (craftingContainer == null) {
             return 0;
+        }
+        if (preferredSlots != null && !matchesPreferredSlots(craftingContainer, preferredSlots)) {
+            // Local stock drift caused extraction to fall back to alternate inputs: drop only this pattern's stale binding.
+            job.invalidatePatternBinding(details);
         }
 
         var patternPower = CraftingCpuHelper.calculatePatternPower(craftingContainer);
@@ -817,6 +830,81 @@ public class CraftingCpuLogic {
 
     protected boolean isDispatchJobCurrent(ExecutingCraftingJob job) {
         return this.job == job && !job.link.isCanceled() && !job.link.isDone() && !job.suspended;
+    }
+
+    private long currentNetworkRevision() {
+        var grid = this.cluster != null ? this.cluster.getGrid() : null;
+        if (grid != null && grid.getCraftingService() instanceof CraftingService cs) {
+            return cs.getPatternProviderRevision();
+        }
+        return -1L;
+    }
+
+    private void validateAllocationVersionOnSubmit(ExecutingCraftingJob committed, @Nullable IGrid grid,
+                                                   KeyCounter remainingMissingItems) {
+        if (!committed.hasActiveAllocationBindings()) {
+            return;
+        }
+        if (!remainingMissingItems.isEmpty()) {
+            committed.invalidateAllocationBindings();
+            return;
+        }
+        var token = committed.allocationVersionToken();
+        if (!token.isFullyVerifiable()) {
+            committed.invalidateAllocationBindings();
+            return;
+        }
+        long liveRecipeGen = RecipeVersionTracker.currentGeneration();
+        if (token.recipeVersion() != liveRecipeGen) {
+            committed.invalidateAllocationBindings();
+            return;
+        }
+        if (grid != null && grid.getCraftingService() instanceof CraftingService cs
+            && token.networkRevision() != cs.getPatternProviderRevision()) {
+            committed.invalidateAllocationBindings();
+        }
+    }
+
+    private void validateAllocationVersionForDispatch(ExecutingCraftingJob job, IPatternDetails details) {
+        if (!job.hasActiveAllocationBindings()) {
+            return;
+        }
+        var token = job.allocationVersionToken();
+        if (token.networkRevision() < 0L || token.recipeVersion() < 0L) {
+            job.invalidateAllocationBindings();
+            return;
+        }
+        long liveNetRev = currentNetworkRevision();
+        if (liveNetRev >= 0L && token.networkRevision() != liveNetRev) {
+            job.invalidateAllocationBindings();
+            return;
+        }
+        if (token.recipeVersion() > 0L && token.recipeVersion() != RecipeVersionTracker.currentGeneration()) {
+            job.invalidateAllocationBindings();
+            return;
+        }
+        if (details instanceof IAssemblerPattern && !token.equals(PlanVersionToken.EMPTY)
+            && RecipeVersionTracker.versionForPattern(details) == PlanVersionToken.UNKNOWN_VERSION) {
+            job.invalidatePatternBinding(details);
+        }
+    }
+
+    private static boolean matchesPreferredSlots(KeyCounter[] extracted, List<List<GenericStack>> preferred) {
+        if (extracted.length != preferred.size()) {
+            return false;
+        }
+        for (int i = 0; i < extracted.length; i++) {
+            var prefSlot = preferred.get(i);
+            if (prefSlot.isEmpty()) continue;
+            var actual = extracted[i];
+            if (actual == null || actual.isEmpty()) return false;
+            for (int j = 0, size = prefSlot.size(); j < size; j++) {
+                if (actual.get(prefSlot.get(j).what()) <= 0L) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -960,6 +1048,7 @@ public class CraftingCpuLogic {
             return;
         }
         boolean completed = finished.link.isDone() || (success && !finished.link.isCanceled());
+        finished.clearSuspendedDispatchSearches();
         this.finishingJob = true;
         this.job = null;
         invalidatePendingOutputSnapshot();
@@ -1337,6 +1426,9 @@ public class CraftingCpuLogic {
 
         // All parsing and callbacks above precede this callback-free publication of the complete owned state.
         this.inventory.list.moveFrom(preparedInventory);
+        if (this.job != null) {
+            this.job.clearSuspendedDispatchSearches();
+        }
         this.inventoryRevision++;
         this.inventoryGeneration++;
         this.job = preparedJob;

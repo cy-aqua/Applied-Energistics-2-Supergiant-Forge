@@ -114,7 +114,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
         var batch = new BatchCraftingPlan(output, plan.bytes(), plan.simulation(), plan.multiplePaths(),
             plan.usedItems(), plan.emittedItems(), plan.missingItems(), intermediate, tasks, List.of(provider), targets,
             replaceRoot(plan.dispatchOrder(), root, placeholder),
-            plan.allocationPlan(),
+            AllocationPlan.replacePattern(plan.allocationPlan(), root, placeholder),
             () -> plan.requestDisplayTree().thenApply(tree -> displayRoot(tree, root, placeholder)));
         CraftingCalculation.validateAmounts(batch);
         return batch;
@@ -184,10 +184,12 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
         boolean multiplePaths = false;
         var plans = List.copyOf(subPlans);
         var targets = new ObjectArrayList<GenericStack>(plans.size());
+        var allocationPlans = new ObjectArrayList<AllocationPlan>(plans.size());
         var providers = List.copyOf(temporaryProviders);
         for (int i = 0, size = plans.size(); i < size; i++) {
             var subPlan = plans.get(i);
             targets.add(subPlan.finalOutput());
+            allocationPlans.add(AllocationPlan.forPlan(subPlan));
             var missing = subPlan.missingItems();
             if (subPlan.simulation() && missing.isEmpty()) {
                 throw new IllegalArgumentException("Batch sub-plan is a preview without missing items for "
@@ -221,7 +223,8 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
 
         var combined = new BatchCraftingPlan(finalOutput, bytes, !missingItems.isEmpty(), multiplePaths, usedItems,
             emittedItems, missingItems, intermediateFinalOutputAmount, patternTimes, providers, List.copyOf(targets),
-            combinedOrder(plans, providers), AllocationPlan.EMPTY, () -> combinedTree(finalOutput, missingItems, plans));
+            combinedOrder(plans, providers), AllocationPlan.combine(allocationPlans),
+            () -> combinedTree(finalOutput, missingItems, plans));
         CraftingCalculation.validateAmounts(combined);
         return combined;
     }

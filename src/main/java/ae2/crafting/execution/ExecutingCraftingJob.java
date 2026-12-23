@@ -30,10 +30,12 @@ import ae2.api.stacks.GenericStack;
 import ae2.api.stacks.KeyCounter;
 import ae2.crafting.AllocationPlan;
 import ae2.crafting.BatchCraftingPlan;
+import ae2.crafting.CraftingAssemblerSimulation;
 import ae2.crafting.CraftingDispatchOrder;
 import ae2.crafting.CraftingLink;
 import ae2.crafting.CraftingPlan;
 import ae2.crafting.CraftingSeedReservations;
+import ae2.crafting.PlanVersionToken;
 import ae2.crafting.TemporaryProviderCarrier;
 import ae2.crafting.TemporaryPseudoCraftingProvider;
 import ae2.crafting.inv.ICraftingInventory;
@@ -71,6 +73,7 @@ public class ExecutingCraftingJob {
     private static final String NBT_TOTAL_FINAL_OUTPUT_AMOUNT = "totalFinalOutputAmount";
     private static final String NBT_TASKS = "tasks";
     private static final String NBT_DISPATCH_ORDER = "dispatchOrder";
+    private static final String NBT_ALLOCATION_PLAN = "allocationPlan";
     private static final String NBT_TASK_PSEUDO = "pseudo";
     private static final String NBT_TEMPORARY_PATTERNS = "temporaryPatterns";
     private static final String NBT_SUSPENDED = "suspended";
@@ -103,6 +106,10 @@ public class ExecutingCraftingJob {
     private CraftingSeedReservations seedReservations;
     private CraftingDispatchOrder dispatchOrder;
     private AllocationPlan allocationPlan = AllocationPlan.EMPTY;
+    private AllocationPlan.ExecutionTracker allocationTracker = AllocationPlan.EMPTY.newExecutionTracker();
+    private final CraftingAssemblerSimulation.DispatchSearchSession dispatchSearchSession =
+        new CraftingAssemblerSimulation.DispatchSearchSession();
+    private boolean bindingsInvalidated;
 
     ExecutingCraftingJob(ICraftingPlan plan, CraftingDifferenceListener postCraftingDifference, CraftingLink link,
                          @Nullable Integer playerId, KeyCounter remainingMissingItems, CraftingJobOptions options) {
@@ -127,11 +134,8 @@ public class ExecutingCraftingJob {
         addTasks(plan);
         var order = CraftingDispatchOrder.forPlan(plan);
         if (!order.isEmpty()) this.dispatchOrder = new CraftingDispatchOrder(order);
-        if (plan instanceof CraftingPlan concrete) {
-            this.allocationPlan = concrete.allocationPlan();
-        } else if (plan instanceof BatchCraftingPlan batch) {
-            this.allocationPlan = batch.allocationPlan();
-        }
+        this.allocationPlan = AllocationPlan.forPlan(plan);
+        this.allocationTracker = this.allocationPlan.newExecutionTracker();
         this.link = link;
         this.playerId = playerId;
         this.suspended = false;
@@ -189,6 +193,11 @@ public class ExecutingCraftingJob {
             this.dispatchOrder = CraftingDispatchOrder.readFromNBT(CraftingCpuLogic.savedList(data, NBT_DISPATCH_ORDER), savedPatterns,
                 p -> this.tasks.get(p).value);
         }
+        if (data.hasKey(NBT_ALLOCATION_PLAN, Constants.NBT.TAG_COMPOUND)) {
+            this.allocationPlan = AllocationPlan.readFromNBT(
+                data.getCompoundTag(NBT_ALLOCATION_PLAN), savedPatterns, p -> this.tasks.get(p).value);
+        }
+        this.allocationTracker = this.allocationPlan.newExecutionTracker();
         NBTTagList temporaryPatternsTag = CraftingCpuLogic.savedList(data, NBT_TEMPORARY_PATTERNS);
         for (int i = 0, size = temporaryPatternsTag.tagCount(); i < size; i++) {
             var item = temporaryPatternsTag.getCompoundTagAt(i);
@@ -215,7 +224,14 @@ public class ExecutingCraftingJob {
     }
 
     int dispatchLimit(IPatternDetails pattern, int maximum) {
-        return this.dispatchOrder == null ? maximum : this.dispatchOrder.limit(pattern, maximum);
+        int limit = this.dispatchOrder == null ? maximum : this.dispatchOrder.limit(pattern, maximum);
+        if (limit > 0 && this.allocationTracker.hasHeterogeneousBindings(pattern)) {
+            long batchRemaining = this.allocationTracker.currentBatchRemaining(pattern);
+            if (batchRemaining > 0L && batchRemaining < limit) {
+                limit = (int) batchRemaining;
+            }
+        }
+        return limit;
     }
 
     ICraftingInventory protectInputs(IPatternDetails pattern, ICraftingInventory inventory) {
@@ -224,15 +240,49 @@ public class ExecutingCraftingJob {
 
     void acceptedDispatch(IPatternDetails pattern, int count) {
         if (this.dispatchOrder != null) this.dispatchOrder.accepted(pattern, count);
+        this.allocationTracker.advance(pattern, count);
+        this.dispatchSearchSession.clear(pattern);
     }
 
     AllocationPlan allocationPlan() {
-        return this.allocationPlan;
+        return this.allocationTracker.snapshotRemaining();
+    }
+
+    PlanVersionToken allocationVersionToken() {
+        return this.allocationTracker.versionToken();
+    }
+
+    boolean hasActiveAllocationBindings() {
+        return !this.allocationTracker.isEmpty();
+    }
+
+    boolean areBindingsInvalidated() {
+        return this.bindingsInvalidated;
+    }
+
+    void invalidateAllocationBindings() {
+        this.bindingsInvalidated = true;
+        this.allocationTracker.invalidateAll();
+        this.allocationPlan = AllocationPlan.EMPTY;
+        this.dispatchSearchSession.clearAll();
+    }
+
+    void invalidatePatternBinding(IPatternDetails pattern) {
+        this.allocationTracker.invalidatePattern(pattern);
+        this.dispatchSearchSession.clear(pattern);
+    }
+
+    CraftingAssemblerSimulation.DispatchSearchSession dispatchSearchSession() {
+        return this.dispatchSearchSession;
+    }
+
+    void clearSuspendedDispatchSearches() {
+        this.dispatchSearchSession.clearAll();
     }
 
     @Nullable
     List<List<GenericStack>> preferredSlotInputs(IPatternDetails pattern) {
-        return this.allocationPlan.preferredSlotInputs(pattern);
+        return this.allocationTracker.currentSlotInputs(pattern);
     }
 
     void addMissingItems(KeyCounter remainingMissingItems) {
@@ -253,7 +303,9 @@ public class ExecutingCraftingJob {
         data.setTag(NBT_TIME_TRACKER, timeTracker.writeToNBT());
 
         final NBTTagList list = new NBTTagList();
-        var patternIndices = this.dispatchOrder == null ? null : new Object2IntOpenHashMap<IPatternDetails>(this.tasks.size());
+        var remainingAlloc = this.allocationTracker.snapshotRemaining();
+        var patternIndices = (this.dispatchOrder == null && remainingAlloc.isEmpty())
+            ? null : new Object2IntOpenHashMap<IPatternDetails>(this.tasks.size());
         if (patternIndices != null) patternIndices.defaultReturnValue(-1);
         for (var it = Object2ObjectMaps.fastIterator(this.tasks); it.hasNext(); ) {
             var e = it.next();
@@ -264,8 +316,10 @@ public class ExecutingCraftingJob {
             list.appendTag(item);
         }
         data.setTag(NBT_TASKS, list);
-        if (patternIndices != null)
+        if (this.dispatchOrder != null && patternIndices != null)
             data.setTag(NBT_DISPATCH_ORDER, this.dispatchOrder.writeToNBT(patternIndices::getInt));
+        if (!remainingAlloc.isEmpty() && patternIndices != null)
+            data.setTag(NBT_ALLOCATION_PLAN, remainingAlloc.writeToNBT(patternIndices::getInt));
 
         final NBTTagList temporaryPatterns = new NBTTagList();
         for (var it = Object2ObjectMaps.fastIterator(this.temporaryProviders); it.hasNext(); ) {
@@ -329,6 +383,9 @@ public class ExecutingCraftingJob {
             this.dispatchOrder = new CraftingDispatchOrder(CraftingDispatchOrder.unordered(this.tasks.keySet(), p -> this.tasks.get(p).value));
         }
         if (this.dispatchOrder != null) this.dispatchOrder.append(plan);
+        this.allocationTracker.append(AllocationPlan.forPlan(plan));
+        this.allocationPlan = this.allocationTracker.snapshotRemaining();
+        this.dispatchSearchSession.clearAll();
 
         this.remainingAmount = LongMath.saturatedAdd(this.remainingAmount, planFinalOutput.amount());
         this.totalFinalOutputAmount = LongMath.saturatedAdd(this.totalFinalOutputAmount, planFinalOutput.amount());

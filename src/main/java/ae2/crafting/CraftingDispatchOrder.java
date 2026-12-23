@@ -160,12 +160,20 @@ public final class CraftingDispatchOrder {
         return index < 0 ? 0 : (int) Math.min(maximum, this.remaining[index]);
     }
 
+    private static boolean needsExactProtection(IPatternDetails pattern) {
+        if (pattern instanceof IAssemblerPattern) return true;
+        for (var input : CraftingCpuReplay.replayInputs(pattern)) {
+            if (input.possibleInputs().length > 1) return true;
+        }
+        return false;
+    }
+
     public ICraftingInventory protect(IPatternDetails pattern, ICraftingInventory inventory) {
         var batch = this.batches.peekFirst();
         if (batch == null) return inventory;
         // The cursor only identifies the next legal push. Exact consumers can be later in the
         // certificate, including another repetition or batch, and must still own their inputs.
-        if (pattern instanceof IAssemblerPattern && this.pending == null) {
+        if (this.pending == null && needsExactProtection(pattern)) {
             var counts = new Object2LongOpenHashMap<IPatternDetails>();
             boolean first = true;
             for (var queued : this.batches) {

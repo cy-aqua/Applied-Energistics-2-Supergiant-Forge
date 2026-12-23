@@ -18,6 +18,7 @@ import java.util.RandomAccess;
  * network revision, pattern shape, stock fingerprint, and recipe version under which it was derived.
  */
 public final class PlanVersionToken {
+    public static final long UNKNOWN_VERSION = -1L;
     public static final PlanVersionToken EMPTY = new PlanVersionToken(0L, 0, 0L, 0L);
 
     private static final long GOLDEN_GAMMA = 0x9E3779B97F4A7C15L;
@@ -128,6 +129,38 @@ public final class PlanVersionToken {
             && this.networkRevision == other.networkRevision
             && this.patternHash == other.patternHash
             && this.recipeVersion == other.recipeVersion;
+    }
+
+    /**
+     * True when this token carries a positive tracked recipe generation rather than {@link #UNKNOWN_VERSION}
+     * or unset zero.
+     */
+    public boolean hasVerifiableRecipeVersion() {
+        return this.recipeVersion > 0L;
+    }
+
+    /**
+     * True when both network revision and recipe generation are non-negative/positive verifiable values.
+     */
+    public boolean isFullyVerifiable() {
+        return this.networkRevision >= 0L && this.recipeVersion > 0L;
+    }
+
+    /**
+     * Conservative full validation against a live token: returns {@code false} whenever either side carries
+     * an unknown/unverifiable version ({@code < 0} or unset recipe version {@code <= 0}) or any field differs.
+     */
+    public boolean isValidAgainst(@Nullable PlanVersionToken live) {
+        return live != null && this.isFullyVerifiable() && live.isFullyVerifiable() && matches(live);
+    }
+
+    /**
+     * Conservative structural validation (network revision, pattern shape, and recipe generation) ignoring stock hash.
+     * Used during dispatch so normal consumption of a job's own inputs does not cause self-induced invalidation,
+     * while external network/recipe mutations or unknown external recipes still trigger conservative fallback.
+     */
+    public boolean isStructureValidAgainst(@Nullable PlanVersionToken live) {
+        return live != null && this.isFullyVerifiable() && live.isFullyVerifiable() && isCompatibleStructure(live);
     }
 
     @Override
