@@ -79,6 +79,7 @@ public class EnergyService implements IEnergyService, IGridServiceProvider {
     private final EnergyStorageGroup energyStorageGroup = new EnergyStorageGroup(this.energyPowerStatistics);
     private final Multiset<IEnergyOverlayGridConnection> overlayGridConnections = HashMultiset.create();
     private final Reference2ObjectMap<IGridNode, EnergyWatcher> watchers = new Reference2ObjectOpenHashMap<>();
+    private final ReferenceSet<IGridNode> trackedNodes = new ReferenceOpenHashSet<>();
     private final GridEnergyStorage localStorage;
     private final PathingService pgc;
     /**
@@ -243,10 +244,15 @@ public class EnergyService implements IEnergyService, IGridServiceProvider {
 
     @Override
     public void saveNodeData(IGridNode gridNode, NBTTagCompound savedData) {
+        if (!this.trackedNodes.contains(gridNode)) {
+            return;
+        }
 // When node-data is saved, we allocate it 1/N of our stored local energy
         var perNodeStorage = localStorage.getNodeEnergyShare();
         if (perNodeStorage > 0) {
             savedData.setDouble(TAG_STORED_ENERGY, perNodeStorage);
+        } else {
+            savedData.removeTag(TAG_STORED_ENERGY);
         }
     }
 
@@ -498,6 +504,10 @@ public class EnergyService implements IEnergyService, IGridServiceProvider {
 
     @Override
     public void removeNode(IGridNode node) {
+        if (!this.trackedNodes.remove(node)) {
+            AELog.warn("Ignoring removal of untracked node %s from energy service of %s", node, this.grid);
+            return;
+        }
         changeNodeStorage(node, false, null);
         var passiveGenerator = node.getService(IPassiveEnergyGenerator.class);
         if (passiveGenerator != null) {
@@ -519,7 +529,11 @@ public class EnergyService implements IEnergyService, IGridServiceProvider {
 
     @Override
     public void addNode(IGridNode node, @Nullable NBTTagCompound storedData) {
+        if (this.trackedNodes.contains(node)) {
+            return;
+        }
         changeNodeStorage(node, true, storedData);
+        this.trackedNodes.add(node);
 
         final GridNode gridNode = (GridNode) node;
         gridNode.setPreviousDraw(node.getIdlePowerUsage());

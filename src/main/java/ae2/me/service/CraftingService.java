@@ -270,13 +270,6 @@ public class CraftingService implements ICraftingService, IGridServiceProvider {
         this.craftingProviders.removeProvider(gridNode);
         this.craftingProviders.addProvider(gridNode);
 
-        var watchingNode = gridNode.getService(ICraftingWatcherNode.class);
-        if (watchingNode != null) {
-            var watcher = new StackWatcher<>(this.interestManager, watchingNode);
-            this.craftingWatchers.put(gridNode, watcher);
-            watchingNode.updateWatcher(watcher);
-        }
-
         var craftingRequester = gridNode.getService(ICraftingRequester.class);
         if (craftingRequester != null) {
             for (ICraftingLink link : craftingRequester.getRequestedJobs()) {
@@ -289,6 +282,13 @@ public class CraftingService implements ICraftingService, IGridServiceProvider {
         if (ownsCraftingCpus(gridNode)) {
             this.craftingCpuNodes.add(gridNode);
             this.updateList = true;
+        }
+
+        var watchingNode = gridNode.getService(ICraftingWatcherNode.class);
+        if (watchingNode != null) {
+            var watcher = new StackWatcher<>(this.interestManager, watchingNode);
+            this.craftingWatchers.put(gridNode, watcher);
+            watchingNode.updateWatcher(watcher);
         }
     }
 

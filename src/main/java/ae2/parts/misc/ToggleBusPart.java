@@ -64,9 +64,12 @@ public class ToggleBusPart extends AEBasePart {
                                                          .setIdlePowerUsage(0.0)
                                                          .setFlags(GridFlags.PREFERRED);
 
+    private static final int MAX_STATE_CONVERGENCE_STEPS = 4;
+
     private IGridConnection connection;
     private boolean hasRedstone;
     private boolean clientSideEnabled;
+    private boolean updatingInternalState;
 
     public ToggleBusPart(IPartItem<?> partItem) {
         super(partItem);
@@ -138,6 +141,7 @@ public class ToggleBusPart extends AEBasePart {
     @Override
     public void removeFromWorld() {
         super.removeFromWorld();
+        this.connection = null;
         this.getOuterNode().destroy();
     }
 
@@ -172,16 +176,31 @@ public class ToggleBusPart extends AEBasePart {
     }
 
     private void updateInternalState() {
-        boolean enabled = this.isEnabled();
-        if (enabled == (this.connection == null)
-            && this.getMainNode().getNode() != null
-            && this.getOuterNode().getNode() != null) {
-            if (enabled) {
-                this.connection = GridHelper.createConnection(this.getMainNode().getNode(), this.getOuterNode().getNode());
-            } else {
-                this.connection.destroy();
-                this.connection = null;
+        if (this.updatingInternalState) {
+            return;
+        }
+        this.updatingInternalState = true;
+        try {
+            for (int step = 0; step < MAX_STATE_CONVERGENCE_STEPS; step++) {
+                var main = this.getMainNode().getNode();
+                var outer = this.getOuterNode().getNode();
+                if (main == null || outer == null) {
+                    return;
+                }
+                boolean enabled = this.isEnabled();
+                if (enabled == (this.connection != null)) {
+                    return;
+                }
+                if (enabled) {
+                    this.connection = GridHelper.createConnection(main, outer);
+                } else {
+                    var existing = this.connection;
+                    this.connection = null;
+                    existing.destroy();
+                }
             }
+        } finally {
+            this.updatingInternalState = false;
         }
     }
 

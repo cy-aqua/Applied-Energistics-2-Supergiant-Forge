@@ -30,6 +30,7 @@ import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import net.minecraft.util.EnumFacing;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -219,14 +220,26 @@ public class GridConnection implements IGridConnection, IPathItem {
         // Create the actual connection
         var connection = new GridConnection(a, b, fromAtoB);
 
-        mergeGrids(a, b);
+        boolean aWasReady = a.isReady();
+        boolean bWasReady = b.isReady();
+        mergeGrids(a, b, aWasReady, bWasReady);
+
+        // Reentrant callbacks during mergeGrids may have already connected or destroyed either endpoint.
+        if (a.hasConnection(b) || b.hasConnection(a)) {
+            return a.connections.get(b);
+        }
+        if ((aWasReady && !a.isReady()) || (bWasReady && !b.isReady())) {
+            return connection;
+        }
 
         // a connection was destroyed RE-PATH!!
         var p = connection.sideA.getInternalGrid().getPathingService();
         p.repath();
 
-        connection.sideA.addConnection(connection);
-        connection.sideB.addConnection(connection);
+        connection.sideA.attachConnection(connection);
+        connection.sideB.attachConnection(connection);
+        connection.sideA.notifyConnectionAdded(connection);
+        connection.sideB.notifyConnectionAdded(connection);
 
         return connection;
     }
@@ -235,7 +248,7 @@ public class GridConnection implements IGridConnection, IPathItem {
      * Merge the grids of two grid nodes based on both becoming connected. This method assumes that the new connection
      * is NOT yet created, otherwise grid propagation will do more work than needed.
      */
-    private static void mergeGrids(GridNode a, GridNode b) {
+    private static void mergeGrids(GridNode a, GridNode b, boolean aWasReady, boolean bWasReady) {
         // Update both nodes with the new connection.
         var gridA = a.getMyGrid();
         var gridB = b.getMyGrid();
@@ -243,26 +256,146 @@ public class GridConnection implements IGridConnection, IPathItem {
             // Neither A nor B has a grid, create a new grid spanning both
             assertNodeIsStandalone(a);
             assertNodeIsStandalone(b);
+            long revision = topologyRevision + 1;
             var grid = Grid.create(a);
-            a.setGrid(grid);
-            b.setGrid(grid);
+            if (topologyRevision == revision && !grid.isEmpty() && (!bWasReady || b.isReady())) {
+                revision++;
+                b.setGrid(grid);
+            }
+            if (topologyRevision != revision || a.getMyGrid() != b.getMyGrid() || a.getMyGrid() == null) {
+                reconcileConnectedComponents(a, b, aWasReady, bWasReady);
+            }
         } else if (gridA == null) {
             // Only node B has a grid, propagate it to A
             assertNodeIsStandalone(a);
+            long revision = topologyRevision + 1;
             a.setGrid(gridB);
+            if (topologyRevision != revision || a.getMyGrid() != b.getMyGrid() || a.getMyGrid() == null) {
+                reconcileConnectedComponents(a, b, aWasReady, bWasReady);
+            }
         } else if (gridB == null) {
             // Only node A has a grid, propagate it to B
             assertNodeIsStandalone(b);
+            long revision = topologyRevision + 1;
             b.setGrid(gridA);
+            if (topologyRevision != revision || a.getMyGrid() != b.getMyGrid() || a.getMyGrid() == null) {
+                reconcileConnectedComponents(a, b, aWasReady, bWasReady);
+            }
         } else if (gridA != gridB) {
+            boolean clean;
             if (isGridABetterThanGridB(gridA, gridB)) {
                 // Both A and B have grids, but A's grid is "better" -> propagate it to B and all its connected nodes
-                var gp = new GridPropagator(a.getInternalGrid());
-                b.beginVisit(gp);
+                clean = propagateGrid(b, gridA);
             } else {
                 // Both A and B have grids, but B's grid is "better" -> propagate it to A and all its connected nodes
-                var gp = new GridPropagator(b.getInternalGrid());
-                a.beginVisit(gp);
+                clean = propagateGrid(a, gridB);
+            }
+            if (!clean || a.getMyGrid() != b.getMyGrid() || a.getMyGrid() == null) {
+                reconcileConnectedComponents(a, b, aWasReady, bWasReady);
+            }
+        }
+    }
+
+    static boolean propagateGrid(GridNode start, Grid target) {
+        if (target.isEmpty()) {
+            return false;
+        }
+        var visited = new ReferenceOpenHashSet<GridNode>();
+        var queue = new ArrayDeque<GridNode>();
+        visited.add(start);
+        queue.add(start);
+
+        while (!queue.isEmpty()) {
+            if (target.isEmpty()) {
+                return false;
+            }
+            var gn = queue.poll();
+            if (gn.getMyGrid() != target || target.getPivot() == gn) {
+                long expectedRevision = topologyRevision + (gn.getMyGrid() != target ? 1 : 0);
+                gn.setGrid(target);
+                if (topologyRevision != expectedRevision || target.isEmpty() || gn.getMyGrid() != target) {
+                    return false;
+                }
+                for (var neighbor : gn.connections.keySet()) {
+                    if (visited.add(neighbor)) {
+                        queue.add(neighbor);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    static void reconcileComponent(GridNode seed) {
+        reconcileConnectedComponents(seed, seed, seed.isReady(), seed.isReady());
+    }
+
+    private static void reconcileConnectedComponents(GridNode a, GridNode b, boolean aWasReady, boolean bWasReady) {
+        var visited = new ReferenceOpenHashSet<GridNode>();
+        var component = new ObjectArrayList<GridNode>();
+        while (true) {
+            if ((aWasReady && !a.isReady()) || (bWasReady && !b.isReady())) {
+                return;
+            }
+            visited.clear();
+            component.clear();
+            collectComponent(a, visited, component);
+            collectComponent(b, visited, component);
+
+            Grid target = null;
+            for (int i = 0; i < component.size(); i++) {
+                var node = component.get(i);
+                var candidate = node.getMyGrid();
+                if (candidate != null && !candidate.isEmpty()
+                    && (target == null || (candidate != target && isGridAStrictlyBetterThanGridB(candidate, target)))) {
+                    target = candidate;
+                }
+            }
+
+            long revision = topologyRevision;
+            if (target == null) {
+                revision++;
+                target = Grid.create(a);
+                if (topologyRevision != revision || target.isEmpty()) {
+                    continue;
+                }
+            }
+
+            boolean interrupted = false;
+            for (int i = 0; i < component.size(); i++) {
+                var node = component.get(i);
+                if (target.isEmpty()) {
+                    interrupted = true;
+                    break;
+                }
+                if (node.getMyGrid() != target) {
+                    revision++;
+                    node.setGrid(target);
+                    if (topologyRevision != revision || node.getMyGrid() != target) {
+                        interrupted = true;
+                        break;
+                    }
+                }
+            }
+            if (!interrupted) {
+                return;
+            }
+        }
+    }
+
+    private static void collectComponent(GridNode seed, ReferenceOpenHashSet<GridNode> visited,
+                                         ObjectArrayList<GridNode> component) {
+        if (!visited.add(seed)) {
+            return;
+        }
+        int start = component.size();
+        component.add(seed);
+        for (int i = start; i < component.size(); i++) {
+            var node = component.get(i);
+            for (var neighbor : node.connections.keySet()) {
+                if (visited.add(neighbor)) {
+                    component.add(neighbor);
+                }
             }
         }
     }
@@ -272,6 +405,13 @@ public class GridConnection implements IGridConnection, IPathItem {
             return gridA.getPriority() > gridB.getPriority();
         }
         return gridA.size() >= gridB.size();
+    }
+
+    private static boolean isGridAStrictlyBetterThanGridB(Grid gridA, Grid gridB) {
+        if (gridA.getPriority() != gridB.getPriority()) {
+            return gridA.getPriority() > gridB.getPriority();
+        }
+        return gridA.size() > gridB.size();
     }
 
     private static void assertNodeIsStandalone(GridNode node) {

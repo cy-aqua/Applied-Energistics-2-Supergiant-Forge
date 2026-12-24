@@ -106,9 +106,16 @@ public abstract class AbstractLevelEmitterPart extends UpgradeablePart {
     protected void updateState() {
         var isOn = this.isLevelEmitterOn();
         if (this.prevState != isOn) {
-            this.getHost().markForUpdate();
-            var te = this.getHost().getTileEntity();
+            var host = this.getHost();
             this.prevState = isOn;
+            if (host == null) {
+                return;
+            }
+            host.markForUpdate();
+            var te = host.getTileEntity();
+            if (te == null || te.getWorld() == null) {
+                return;
+            }
             Platform.notifyBlocksOfNeighbors(te.getWorld(), te.getPos());
             var side = this.getSide();
             if (side != null) {

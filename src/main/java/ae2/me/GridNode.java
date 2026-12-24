@@ -44,6 +44,7 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectList;
 import it.unimi.dsi.fastutil.objects.Reference2IntMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import net.minecraft.crash.CrashReportCategory;
 import net.minecraft.nbt.NBTBase;
 import net.minecraft.nbt.NBTTagCompound;
@@ -174,12 +175,20 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
     }
 
     void addConnection(IGridConnection gridConnection) {
+        attachConnection(gridConnection);
+        notifyConnectionAdded(gridConnection);
+    }
+
+    void attachConnection(IGridConnection gridConnection) {
         GridConnection.topologyChanged();
         var other = (GridNode) gridConnection.getOtherSide(this);
         Preconditions.checkState(!connections.containsKey(other), "Nodes are already connected");
         connections.put(other, (GridConnection) gridConnection);
         connectionSnapshot = null;
         invalidatePathConnections();
+    }
+
+    void notifyConnectionAdded(IGridConnection gridConnection) {
         if (gridConnection.isInWorld()) {
             callListener(IGridNodeListener::onInWorldConnectionChanged);
         }
@@ -220,8 +229,10 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
         }
 
         if (!GridSplitDetector.isConnected(this, (GridNode) this.getInternalGrid().getPivot())) {
-            var gp = new GridPropagator(Grid.create(this));
-            this.beginVisit(gp);
+            var newGrid = Grid.create(this);
+            if (!GridConnection.propagateGrid(this, newGrid)) {
+                GridConnection.reconcileComponent(this);
+            }
         }
     }
 
@@ -240,14 +251,14 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
 
     @Override
     public void beginVisit(IGridVisitor g) {
-        final Object tracker = new Object();
+        var visitedNodes = new ReferenceOpenHashSet<GridNode>();
         Deque<GridNode> currentRun = new ArrayDeque<>();
         Deque<GridNode> nextRun = new ArrayDeque<>();
         currentRun.add(this);
-
-        this.visitorIterationNumber = tracker;
+        visitedNodes.add(this);
 
         if (g instanceof IGridConnectionVisitor gcv) {
+            var visitedConnections = new ReferenceOpenHashSet<IGridConnection>();
             final Deque<IGridConnection> nextConn = new ArrayDeque<>();
 
             while (!currentRun.isEmpty()) {
@@ -256,7 +267,7 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
                 }
 
                 while (!currentRun.isEmpty()) {
-                    currentRun.poll().visitorConnection(tracker, g, nextRun, nextConn);
+                    currentRun.poll().visitorConnection(visitedNodes, visitedConnections, g, nextRun, nextConn);
                 }
 
                 var swap = currentRun;
@@ -272,7 +283,7 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
         } else {
             while (!currentRun.isEmpty()) {
                 while (!currentRun.isEmpty()) {
-                    currentRun.poll().visitorNode(tracker, g, nextRun);
+                    currentRun.poll().visitorNode(visitedNodes, g, nextRun);
                 }
 
                 var swap = currentRun;
@@ -303,19 +314,45 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
         }
         GridConnection.topologyChanged();
 
+        boolean wasPowered = isPowered();
+        boolean wasReady = this.ready;
+
         // Save any data from the old grid to move it over to the new grid
-        if (this.myGrid != null) {
-            this.savedData = new NBTTagCompound();
-            this.myGrid.saveNodeData(this, savedData);
-            this.myGrid.remove(this);
+        var oldGrid = this.myGrid;
+        if (oldGrid != null) {
+            var data = oldGrid.isAddingNode(this) && this.savedData != null
+                ? this.savedData.copy()
+                : new NBTTagCompound();
+            oldGrid.saveNodeData(this, data);
+            this.savedData = data;
+            this.myGrid = null;
+            oldGrid.remove(this);
+            // A callback during oldGrid.remove(this) may have already moved or destroyed this node.
+            if (this.myGrid != null || (wasReady && !this.ready)) {
+                return;
+            }
         }
 
-        boolean wasPowered = isPowered();
+        if (grid == null || grid.isEmpty()) {
+            return;
+        }
+
         this.myGrid = grid;
-        this.myGrid.add(this, savedData);
+        try {
+            grid.add(this, this.savedData);
+        } catch (Throwable t) {
+            if (this.myGrid == grid) {
+                this.myGrid = null;
+            }
+            throw t;
+        }
+
+        if (this.myGrid != grid) {
+            return;
+        }
 
         callListener(IGridNodeListener::onGridChanged);
-        if (wasPowered != isPowered()) {
+        if (this.myGrid == grid && wasPowered != isPowered()) {
             notifyStatusChange(IGridNodeListener.State.POWER);
         }
     }
@@ -360,9 +397,10 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
         }
 
         AELog.grid("Destroyed node %s in grid %s", this, this.myGrid);
-        if (this.myGrid != null) {
-            this.myGrid.remove(this);
+        var grid = this.myGrid;
+        if (grid != null) {
             this.myGrid = null;
+            grid.remove(this);
         }
     }
 
@@ -570,40 +608,33 @@ public class GridNode implements IGridNode, IPathItem, IDebugExportable {
     protected void findInWorldConnections() {
     }
 
-    private void visitorConnection(Object tracker, IGridVisitor g, Deque<GridNode> nextRun,
+    private void visitorConnection(ReferenceOpenHashSet<GridNode> visitedNodes,
+                                   ReferenceOpenHashSet<IGridConnection> visitedConnections,
+                                   IGridVisitor g, Deque<GridNode> nextRun,
                                    Deque<IGridConnection> nextConnections) {
         if (g.visitNode(this)) {
             for (var gc : this.connections.values()) {
                 final GridNode gn = gc.getOtherSide(this);
 
-                if (gc.getVisitorIterationNumber() != tracker) {
-                    gc.setVisitorIterationNumber(tracker);
+                if (visitedConnections.add(gc)) {
                     nextConnections.add(gc);
                 }
 
-                if (tracker == gn.visitorIterationNumber) {
-                    continue;
+                if (visitedNodes.add(gn)) {
+                    nextRun.add(gn);
                 }
-
-                gn.visitorIterationNumber = tracker;
-
-                nextRun.add(gn);
             }
         }
     }
 
-    private void visitorNode(Object tracker, IGridVisitor g, Deque<GridNode> nextRun) {
+    private void visitorNode(ReferenceOpenHashSet<GridNode> visitedNodes, IGridVisitor g, Deque<GridNode> nextRun) {
         if (g.visitNode(this)) {
             for (var gc : this.connections.values()) {
                 var gn = gc.getOtherSide(this);
 
-                if (tracker == gn.visitorIterationNumber) {
-                    continue;
+                if (visitedNodes.add(gn)) {
+                    nextRun.add(gn);
                 }
-
-                gn.visitorIterationNumber = tracker;
-
-                nextRun.add(gn);
             }
         }
     }

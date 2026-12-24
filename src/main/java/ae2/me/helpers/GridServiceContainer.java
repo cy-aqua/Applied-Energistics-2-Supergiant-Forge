@@ -6,6 +6,7 @@ import java.util.Map;
 
 public record GridServiceContainer(
     Map<Class<?>, IGridServiceProvider> services,
+    IGridServiceProvider[] orderedServices,
     IGridServiceProvider[] serverStartTickServices,
     IGridServiceProvider[] levelStartTickServices,
     IGridServiceProvider[] levelEndTickServices,

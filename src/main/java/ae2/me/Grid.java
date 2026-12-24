@@ -69,6 +69,7 @@ public class Grid implements IGrid {
     private static int nextSerial = 0;
 
     private final SetMultimap<Class<?>, IGridNode> machines = MultimapBuilder.hashKeys().hashSetValues().build();
+    private final Reference2IntOpenHashMap<GridNode> inProgressServiceAdds = new Reference2IntOpenHashMap<>();
     private Reference2ObjectOpenHashMap<Class<?>, List<?>> machineSnapshots;
     private final GridServiceContainer services;
     private final int serialNumber = nextSerial++; // useful to keep track of grids in toString() for debugging purposes
@@ -80,6 +81,7 @@ public class Grid implements IGrid {
 
     private Grid(GridNode center) {
         this.pivot = Objects.requireNonNull(center);
+        this.inProgressServiceAdds.defaultReturnValue(-1);
         this.services = GridServicesInternal.createServices(this);
     }
 
@@ -133,18 +135,72 @@ public class Grid implements IGrid {
         return this.activeMachineSetRevision;
     }
 
-    void remove(GridNode gridNode) {
-        for (var c : services.services().values()) {
-            c.removeNode(gridNode);
-        }
+    boolean isAddingNode(GridNode gridNode) {
+        return this.inProgressServiceAdds.containsKey(gridNode);
+    }
 
+    void remove(GridNode gridNode) {
         var machineClass = gridNode.getOwner().getClass();
-        this.machines.remove(machineClass, gridNode);
+        if (!this.machines.remove(machineClass, gridNode)) {
+            return;
+        }
+        int registeredCount = this.inProgressServiceAdds.removeInt(gridNode);
+        var ordered = this.services.orderedServices();
+        int limit = registeredCount == -1 ? ordered.length : registeredCount;
+
+        invalidateMachineSnapshots(machineClass);
+        this.activeMachineSetRevision++;
+        updatePivotAfterRemoval(gridNode);
+
+        for (int i = limit - 1; i >= 0; i--) {
+            ordered[i].removeNode(gridNode);
+        }
+    }
+
+    void add(GridNode gridNode, @Nullable NBTTagCompound savedData) {
+        // track node.
+        var machineClass = gridNode.getOwner().getClass();
+        if (!this.machines.put(machineClass, gridNode)) {
+            return;
+        }
         invalidateMachineSnapshots(machineClass);
         this.activeMachineSetRevision++;
 
+        var ordered = this.services.orderedServices();
+        this.inProgressServiceAdds.put(gridNode, 0);
+        int entered = 0;
+        try {
+            for (int i = 0; i < ordered.length; i++) {
+                // Stop if a reentrant callback already removed, migrated, or destroyed this node.
+                if (!this.inProgressServiceAdds.containsKey(gridNode) || gridNode.getMyGrid() != this) {
+                    return;
+                }
+                entered = i + 1;
+                this.inProgressServiceAdds.put(gridNode, entered);
+                ordered[i].addNode(gridNode, savedData);
+            }
+            this.inProgressServiceAdds.removeInt(gridNode);
+        } catch (Throwable t) {
+            if (this.inProgressServiceAdds.removeInt(gridNode) != -1
+                && this.machines.remove(machineClass, gridNode)) {
+                invalidateMachineSnapshots(machineClass);
+                this.activeMachineSetRevision++;
+                updatePivotAfterRemoval(gridNode);
+                for (int i = entered - 1; i >= 0; i--) {
+                    try {
+                        ordered[i].removeNode(gridNode);
+                    } catch (Throwable rollbackFailure) {
+                        t.addSuppressed(rollbackFailure);
+                    }
+                }
+            }
+            throw t;
+        }
+    }
+
+    private void updatePivotAfterRemoval(GridNode gridNode) {
         if (this.pivot == gridNode) {
-            var nodesIt = machines.values().iterator();
+            var nodesIt = this.machines.values().iterator();
             if (nodesIt.hasNext()) {
                 this.pivot = (GridNode) nodesIt.next();
             } else {
@@ -156,21 +212,12 @@ public class Grid implements IGrid {
         }
     }
 
-    void add(GridNode gridNode, @Nullable NBTTagCompound savedData) {
-        // track node.
-        var machineClass = gridNode.getOwner().getClass();
-        this.machines.put(machineClass, gridNode);
-        invalidateMachineSnapshots(machineClass);
-        this.activeMachineSetRevision++;
-
-        for (var service : services.services().values()) {
-            service.addNode(gridNode, savedData);
-        }
-    }
-
     void saveNodeData(GridNode gridNode, NBTTagCompound savedData) {
-        for (var service : services.services().values()) {
-            service.saveNodeData(gridNode, savedData);
+        var ordered = this.services.orderedServices();
+        int registeredCount = this.inProgressServiceAdds.getInt(gridNode);
+        int limit = registeredCount == -1 ? ordered.length : registeredCount;
+        for (int i = 0; i < limit; i++) {
+            ordered[i].saveNodeData(gridNode, savedData);
         }
     }
 

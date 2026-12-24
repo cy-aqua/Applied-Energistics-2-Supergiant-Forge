@@ -98,6 +98,7 @@ public final class GridServices {
      */
     static GridServiceContainer createServices(IGrid g) {
         var services = new Reference2ObjectOpenHashMap<Class<?>, IGridServiceProvider>(registry.size());
+        var orderedServices = new ObjectArrayList<IGridServiceProvider>(registry.size());
         var serverStartTickServices = new ObjectArrayList<IGridServiceProvider>(registry.size());
         var levelStartTickServices = new ObjectArrayList<IGridServiceProvider>(registry.size());
         var levelEndTickServices = new ObjectArrayList<IGridServiceProvider>(registry.size());
@@ -106,6 +107,7 @@ public final class GridServices {
         for (var registration : registry) {
             var service = registration.construct(g, services);
             services.put(registration.publicInterface, service);
+            orderedServices.add(service);
 
             if (registration.hasServerStartTick) {
                 serverStartTickServices.add(service);
@@ -123,6 +125,7 @@ public final class GridServices {
 
         return new GridServiceContainer(
             services,
+            orderedServices.toArray(IGridServiceProvider[]::new),
             serverStartTickServices.toArray(IGridServiceProvider[]::new),
             levelStartTickServices.toArray(IGridServiceProvider[]::new),
             levelEndTickServices.toArray(IGridServiceProvider[]::new),

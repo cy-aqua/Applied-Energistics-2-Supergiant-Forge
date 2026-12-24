@@ -30,11 +30,14 @@ public class GridPropagator implements IGridVisitor {
 
     @Override
     public boolean visitNode(IGridNode n) {
+        if (this.g.isEmpty()) {
+            return false;
+        }
         final GridNode gn = (GridNode) n;
         if (gn.getMyGrid() != this.g || this.g.getPivot() == n) {
             gn.setGrid(this.g);
 
-            return true;
+            return !this.g.isEmpty() && gn.getMyGrid() == this.g;
         }
         return false;
     }
