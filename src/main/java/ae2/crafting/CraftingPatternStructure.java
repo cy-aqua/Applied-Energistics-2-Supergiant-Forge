@@ -52,7 +52,8 @@ public final class CraftingPatternStructure {
     }
 
     static @Nullable CraftingPatternStructure capture(IPatternDetails pattern) {
-        if (!pattern.supportsStaticExecution() || pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern))
+        if (pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern)
+            || !pattern.supportsStaticExecution())
             return null;
         var raw = pattern.getInputs();
         var slots = new GenericStack[raw.length];

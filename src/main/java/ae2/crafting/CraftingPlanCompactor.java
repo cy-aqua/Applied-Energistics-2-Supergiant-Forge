@@ -99,7 +99,7 @@ final class CraftingPlanCompactor {
         }
         var primaryOutputs = new ObjectOpenHashSet<AEKey>();
         for (var pattern : plan.patternTimes().keySet()) {
-            for (var output : pattern.getOutputs()) primaryOutputs.add(output.what());
+            for (var output : CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs)) primaryOutputs.add(output.what());
         }
         var used = KeyCounter.checked();
         boolean changed = false;
@@ -130,13 +130,18 @@ final class CraftingPlanCompactor {
         }
         boolean craftableMissing = !plan.missingItems().isEmpty()
             && !calculation.getMissingProducers(plan.missingItems()).isEmpty();
-        if (!plan.missingItems().isEmpty() && CollectionLoops.anyMatch(plan.patternTimes().keySet(), IAssemblerPattern.class::isInstance)) {
+        if (!plan.missingItems().isEmpty()) {
             // Discovery follows dependencies in tree order. The CPU can run a returning sibling before the
-            // sibling that finally consumes its tool, so prove whether the discovered shortage is real.
-            var supplied = plan.withContents(plan.usedItems(), plan.emittedItems(), KeyCounter.checked(), plan.patternTimes(), calculation);
-            if (CraftingCpuReplay.runs(supplied, calculation)) return supplied;
+            // sibling that consumes it, or unclaimed network substitutes may cover a reported shortage.
+            var zeroMissing = plan.withContents(plan.usedItems(), plan.emittedItems(), KeyCounter.checked(),
+                plan.patternTimes(), calculation);
+            if (CraftingCpuReplay.runs(zeroMissing, calculation)) return zeroMissing;
+            var covered = supplyMissingFromNetwork(plan, calculation);
+            if (covered != null) return covered;
         }
-        if (!craftableMissing && CraftingCpuReplay.runs(plan, calculation)) {
+        boolean allowCompactWithMissing = !plan.missingItems().isEmpty() && hasFlexibleOrCyclicPatterns(plan);
+        boolean checkedPlanRuns = !craftableMissing && !allowCompactWithMissing;
+        if (checkedPlanRuns && CraftingCpuReplay.runs(plan, calculation)) {
             return plan;
         }
         AELog.crafting("Repairing a crafting plan for %s the crafting CPU could not run", plan.finalOutput());
@@ -146,9 +151,16 @@ final class CraftingPlanCompactor {
         } catch (AmountOverflowException overflow) {
             throw overflow;
         } catch (CraftingCalculationFailure | ArithmeticException unbalanced) {
+            if (unbalanced instanceof CraftingCalculationFailure failure
+                && failure.getMessageKey() == PlayerMessages.CraftingTooLong) throw failure;
             compacted = plan;
         }
-        if (compacted != plan && CraftingCpuReplay.runs(compacted, calculation)) {
+        if ((compacted != plan || !checkedPlanRuns) && CraftingCpuReplay.runs(compacted, calculation)) {
+            if (compacted != plan && !plan.missingItems().isEmpty()
+                && total(compacted.missingItems()) > total(plan.missingItems())
+                && CraftingCpuReplay.runs(plan, calculation)) {
+                return plan;
+            }
             return compacted;
         }
         try {
@@ -164,6 +176,10 @@ final class CraftingPlanCompactor {
         if (lacking.isEmpty()) {
             return compacted;
         }
+        var suppliedFromNetwork = supplyLackingFromNetwork(compacted, lacking, calculation);
+        if (suppliedFromNetwork != null) {
+            return suppliedFromNetwork;
+        }
         var missing = KeyCounter.checked();
         missing.addAll(compacted.missingItems());
         missing.addAll(lacking);
@@ -173,6 +189,135 @@ final class CraftingPlanCompactor {
         result.recordRemainderAllocations(compacted.remainderAllocations());
         result.recordDispatchOrder(compacted.dispatchOrder());
         return result;
+    }
+
+    private static @Nullable CraftingPlan supplyLackingFromNetwork(CraftingPlan compacted, KeyCounter lacking,
+                                                                   CraftingCalculation calculation)
+        throws InterruptedException {
+        var finalKey = compacted.finalOutput().what();
+        var used = KeyCounter.checked();
+        used.addAll(compacted.usedItems());
+        boolean pulledAny = false;
+        for (var entry : lacking) {
+            var key = entry.getKey();
+            long need = entry.getLongValue();
+            if (need <= 0L || key.equals(finalKey)) continue;
+            long exactAvail = Math.max(0L, calculation.getNetworkAmount(key) - used.get(key));
+            if (exactAvail > 0L) {
+                long take = Math.min(need, exactAvail);
+                used.add(key, take);
+                need -= take;
+                pulledAny = true;
+            }
+            if (need <= 0L) continue;
+            for (var pattern : compacted.patternTimes().keySet()) {
+                if (pattern instanceof IAssemblerPattern) continue;
+                for (var input : CraftingCalculation.patternInputs(pattern)) {
+                    var possible = input.possibleInputs();
+                    if (possible.length <= 1) continue;
+                    long matchedAmount = -1L;
+                    for (var opt : possible) {
+                        if (opt.what().equals(key)) {
+                            matchedAmount = opt.amount();
+                            break;
+                        }
+                    }
+                    if (matchedAmount <= 0L) continue;
+                    for (var alt : possible) {
+                        if (alt.what().equals(key) || alt.what().equals(finalKey) || alt.amount() != matchedAmount) {
+                            continue;
+                        }
+                        long altAvail = Math.max(0L, calculation.getNetworkAmount(alt.what()) - used.get(alt.what()));
+                        if (altAvail < matchedAmount) continue;
+                        long take = (Math.min(need, altAvail) / matchedAmount) * matchedAmount;
+                        if (take <= 0L) continue;
+                        used.add(alt.what(), take);
+                        need -= take;
+                        pulledAny = true;
+                        if (need <= 0L) break;
+                    }
+                    if (need <= 0L) break;
+                }
+                if (need <= 0L) break;
+            }
+        }
+        if (!pulledAny) return null;
+        var candidate = compacted.withContents(used, compacted.emittedItems(), compacted.missingItems(),
+            compacted.patternTimes(), calculation);
+        return CraftingCpuReplay.runs(candidate, calculation) ? candidate : null;
+    }
+
+    private static @Nullable CraftingPlan supplyMissingFromNetwork(CraftingPlan plan, CraftingCalculation calculation)
+        throws InterruptedException {
+        var finalKey = plan.finalOutput().what();
+        var used = KeyCounter.checked();
+        used.addAll(plan.usedItems());
+        var remainingMissing = KeyCounter.checked();
+        remainingMissing.addAll(plan.missingItems());
+        boolean pulledAny = false;
+        for (var entry : plan.missingItems()) {
+            var key = entry.getKey();
+            long need = entry.getLongValue();
+            if (need <= 0L || key.equals(finalKey)) continue;
+            long covered = 0L;
+            long exactAvail = Math.max(0L, calculation.getNetworkAmount(key) - used.get(key));
+            if (exactAvail > 0L) {
+                long take = Math.min(need - covered, exactAvail);
+                used.add(key, take);
+                covered += take;
+            }
+            if (covered < need) {
+                for (var pattern : plan.patternTimes().keySet()) {
+                    if (pattern instanceof IAssemblerPattern) continue;
+                    for (var input : CraftingCalculation.patternInputs(pattern)) {
+                        var possible = input.possibleInputs();
+                        if (possible.length <= 1) continue;
+                        long matchedAmount = -1L;
+                        for (var opt : possible) {
+                            if (opt.what().equals(key)) {
+                                matchedAmount = opt.amount();
+                                break;
+                            }
+                        }
+                        if (matchedAmount <= 0L) continue;
+                        for (var alt : possible) {
+                            if (alt.what().equals(key) || alt.what().equals(finalKey) || alt.amount() != matchedAmount) {
+                                continue;
+                            }
+                            long altAvail = Math.max(0L, calculation.getNetworkAmount(alt.what()) - used.get(alt.what()));
+                            if (altAvail < matchedAmount) continue;
+                            long take = (Math.min(need - covered, altAvail) / matchedAmount) * matchedAmount;
+                            if (take <= 0L) continue;
+                            used.add(alt.what(), take);
+                            covered += take;
+                            if (covered >= need) break;
+                        }
+                        if (covered >= need) break;
+                    }
+                    if (covered >= need) break;
+                }
+            }
+            if (covered > 0L) {
+                remainingMissing.remove(key, covered);
+                pulledAny = true;
+            }
+        }
+        if (!pulledAny) return null;
+        remainingMissing.removeZeros();
+        var candidate = plan.withContents(used, plan.emittedItems(), remainingMissing,
+            plan.patternTimes(), calculation);
+        return CraftingCpuReplay.runs(candidate, calculation) ? candidate : null;
+    }
+
+    static boolean hasFlexibleOrCyclicPatterns(CraftingPlan plan) {
+        var patterns = plan.patternTimes().keySet();
+        for (var pattern : patterns) {
+            if (pattern instanceof IAssemblerPattern) continue;
+            for (var input : CraftingCalculation.patternInputs(pattern)) {
+                if (input.possibleInputs().length > 1) return true;
+            }
+        }
+        return false;
     }
 
     private static CraftingPlan removeReturnedShortages(CraftingPlan plan, CraftingCalculation calculation)
@@ -302,12 +447,13 @@ final class CraftingPlanCompactor {
             this.calculation.handlePausing();
             if (PseudoPatternDetails.isPseudo(recipe.pattern)
                 || recipe.pattern instanceof IAssemblerPattern assembler
-                && (assembler.canSubstitute() || assembler.canSubstituteFluids())) return null;
+                && CraftingCalculation.readPatternDescriptor(assembler,
+                    () -> assembler.canSubstitute() || assembler.canSubstituteFluids())) return null;
             for (int i = 0; i < recipe.keys.length; i++) {
                 if (recipe.in[i] > 0 && recipe.out[i] > 0) return null;
             }
             var bound = new Int2LongLinkedOpenHashMap();
-            for (var input : recipe.pattern.getInputs()) {
+            for (var input : CraftingCalculation.patternInputs(recipe.pattern)) {
                 var possible = input.possibleInputs();
                 var included = new IntOpenHashSet(possible.length);
                 for (var variant : possible) {
@@ -811,6 +957,10 @@ final class CraftingPlanCompactor {
         final IntHeapPriorityQueue queue = new IntHeapPriorityQueue((a, b) -> Integer.compare(rankOf(a), rankOf(b)));
         final BitSet queued = new BitSet();
         final IntArrayList touched = new IntArrayList();
+        long[] lastDeficit = new long[this.balance.length];
+        Arrays.fill(lastDeficit, Long.MAX_VALUE);
+        int[] nonShrinkingVisits = new int[this.balance.length];
+        final int nonShrinkingLimit = limits.length + 2;
         for (int key = 0; key < initial.length; key++) {
             if (initial[key] < 0) {
                 queue.enqueue(key);
@@ -834,6 +984,8 @@ final class CraftingPlanCompactor {
                     if (!allocate(slot, crafts, touched)) return null;
                 }
                 pending.clear();
+                Arrays.fill(lastDeficit, Long.MAX_VALUE);
+                Arrays.fill(nonShrinkingVisits, 0);
                 for (int i = 0, iLimit = touched.size(); i < iLimit; i++) {
                     final int other = touched.getInt(i);
                     if (this.balance[other] < 0 && !queued.get(other)) {
@@ -845,6 +997,24 @@ final class CraftingPlanCompactor {
             }
             final int key = queue.dequeueInt();
             queued.clear(key);
+            if (this.balance[key] < 0) {
+                if (key >= lastDeficit.length) {
+                    int prevLen = lastDeficit.length;
+                    lastDeficit = Arrays.copyOf(lastDeficit, this.balance.length);
+                    Arrays.fill(lastDeficit, prevLen, lastDeficit.length, Long.MAX_VALUE);
+                    nonShrinkingVisits = Arrays.copyOf(nonShrinkingVisits, this.balance.length);
+                }
+                long cur = this.balance[key];
+                if (cur <= lastDeficit[key]) {
+                    if (++nonShrinkingVisits[key] > nonShrinkingLimit) {
+                        // Zero-net or losing cycle: every DAG consumer has already fired and deficit is not shrinking.
+                        return null;
+                    }
+                } else {
+                    nonShrinkingVisits[key] = 0;
+                }
+                lastDeficit[key] = cur;
+            }
 
             var makers = this.producers.get(key);
             Object[] producers = makers.elements();
@@ -1037,6 +1207,40 @@ final class CraftingPlanCompactor {
             return result;
         }
         this.candidateKeys.clear();
+        if (CraftingCalculation.isCalculationThread()) {
+            IntArrayList uncached = null;
+            for (int variant : slot.fixed) {
+                this.candidateKeys.set(variant);
+                if (slot.valid.get(variant) == 0) {
+                    if (uncached == null) uncached = new IntArrayList();
+                    uncached.add(variant);
+                }
+            }
+            for (Object group : slot.groupKeys) {
+                final IntArrayList members = this.groups.get(group);
+                int[] variants = members.elements();
+                for (int i = 0, iLimit = members.size(); i < iLimit; i++) {
+                    final int variant = variants[i];
+                    if (this.candidateKeys.get(variant)) continue;
+                    this.candidateKeys.set(variant);
+                    if (slot.valid.get(variant) == 0) {
+                        if (uncached == null) uncached = new IntArrayList();
+                        uncached.add(variant);
+                    }
+                }
+            }
+            if (uncached != null) {
+                final IntArrayList batch = uncached;
+                CraftingCalculation.runOnMainThread(() -> {
+                    int[] arr = batch.elements();
+                    for (int i = 0, n = batch.size(); i < n; i++) {
+                        valid(slot, arr[i]);
+                    }
+                    return null;
+                });
+            }
+            this.candidateKeys.clear();
+        }
         for (int variant : slot.fixed) {
             this.candidateKeys.set(variant);
             if (valid(slot, variant)) result.add(variant);
@@ -1396,11 +1600,11 @@ final class CraftingPlanCompactor {
         @Nullable
         static Recipe of(IPatternDetails pattern, long limit, CraftingPlanCompactor compactor) {
             final boolean substitutes = PseudoPatternDetails.unwrap(pattern) instanceof IAssemblerPattern assembler
-                && assembler.canSubstitute();
+                && CraftingCalculation.readPatternDescriptor(assembler, assembler::canSubstitute);
             final AEKey2LongMap inputs = new AEKey2LongMap.CheckedOpenHashMap();
             final AEKey2LongMap outputs = new AEKey2LongMap.CheckedOpenHashMap();
             final var slots = new ObjectArrayList<Slot>();
-            for (IPatternDetails.IInput input : pattern.getInputs()) {
+            for (IPatternDetails.IInput input : CraftingCalculation.patternInputs(pattern)) {
                 final GenericStack[] possible = input.possibleInputs();
                 if (possible.length == 0 || input.getMultiplier() <= 0) {
                     return null;
@@ -1430,7 +1634,7 @@ final class CraftingPlanCompactor {
                 }
                 slots.add(new Slot(input, amount, fixed, substitutes, groupKeys));
             }
-            for (GenericStack output : pattern.getOutputs()) {
+            for (GenericStack output : CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs)) {
                 if (output.amount() <= 0) {
                     return null;
                 }
@@ -1511,7 +1715,7 @@ final class CraftingPlanCompactor {
         }
 
         boolean makesFirst(AEKey key) {
-            final List<GenericStack> outputs = this.pattern.getOutputs();
+            final List<GenericStack> outputs = CraftingCalculation.readPatternDescriptor(this.pattern, this.pattern::getOutputs);
             return !outputs.isEmpty() && outputs.getFirst()
                                                 .what()
                                                 .equals(key);

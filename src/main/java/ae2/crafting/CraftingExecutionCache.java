@@ -234,7 +234,8 @@ final class CraftingExecutionCache {
 
     private record Shape(IPatternDetails pattern, GenericStack[] inputs, long[] multipliers, GenericStack[] outputs) {
         static @Nullable Shape capture(IPatternDetails pattern) {
-            if (!pattern.supportsStaticExecution() || pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern))
+            if (pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern)
+                || !pattern.supportsStaticExecution())
                 return null;
             var slots = pattern.getInputs();
             var inputs = new GenericStack[slots.length];

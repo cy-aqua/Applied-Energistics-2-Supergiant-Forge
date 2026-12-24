@@ -81,8 +81,10 @@ final class CraftingStockAssignment {
         var patterns = node.getPatternCandidates();
         for (int i = 0, size = patterns.size(); i < size; i++) {
             var pattern = patterns.get(i);
+            if (pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern))
+                return false;
             var outputs = pattern.getOutputs();
-            if (pattern instanceof IAssemblerPattern || PseudoPatternDetails.isPseudo(pattern) || outputs.size() != 1
+            if (outputs.size() != 1
                 || !outputs.getFirst().what().equals(node.getWhat()) || outputs.getFirst().amount() != node.getOutputPerCraft())
                 return false;
             for (var input : pattern.getInputs()) {

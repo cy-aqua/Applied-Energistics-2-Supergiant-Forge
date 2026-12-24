@@ -60,6 +60,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
     private @Nullable KeyCounter requiredItems;
     private KeyCounter recursiveReserveTargets;
     private List<CraftingDispatchOrder.Batch> dispatchOrder = List.of();
+    private AllocationPlan allocationPlan = AllocationPlan.EMPTY;
     private @Nullable CompiledCraftingGraph.Attempt indexedOutputAmounts;
 
     @Nullable CraftBranchFailure unavailableReason(AEKey what) {
@@ -98,7 +99,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
         long crafted = 0;
         for (var entryIterator = Object2LongMaps.fastIterator(patternTimes); entryIterator.hasNext(); ) {
             var entry = entryIterator.next();
-            for (var output : entry.getKey().getOutputs()) {
+            for (var output : CraftingCalculation.readPatternDescriptor(entry.getKey(), entry.getKey()::getOutputs)) {
                 if (finalOutput.matches(output)) {
                     crafted = KeyAmounts.add(finalOutput, crafted,
                         KeyAmounts.multiply(finalOutput, entry.getLongValue(), output.amount()));
@@ -131,6 +132,14 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
 
     public List<CraftingDispatchOrder.Batch> dispatchOrder() {
         return this.dispatchOrder;
+    }
+
+    void recordAllocationPlan(AllocationPlan allocationPlan) {
+        this.allocationPlan = allocationPlan == null ? AllocationPlan.EMPTY : allocationPlan;
+    }
+
+    public AllocationPlan allocationPlan() {
+        return this.allocationPlan;
     }
 
     void recordRemainderAllocations(Map<IPatternDetails, KeyCounter> allocations) {
@@ -169,7 +178,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
             long added = entry.getLongValue() - this.patternTimes.getLong(entry.getKey());
             if (added <= 0) continue;
             additionalBytes += added;
-            for (var input : entry.getKey().getInputs()) {
+            for (var input : CraftingCalculation.patternInputs(entry.getKey())) {
                 if (input.possibleInputs().length == 0) continue;
                 var first = input.possibleInputs()[0];
                 additionalBytes += (double) added * first.amount() * input.getMultiplier()
@@ -187,6 +196,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderCarri
         if (patternTimes.equals(this.patternTimes)) {
             result.inputAllocations = this.inputAllocations;
             result.remainderAllocations = this.remainderAllocations;
+            result.allocationPlan = this.allocationPlan;
         }
         return result;
     }

@@ -55,6 +55,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
     private final List<ICraftingProvider> temporaryProviders;
     private final List<GenericStack> batchTargets;
     private final List<CraftingDispatchOrder.Batch> dispatchOrder;
+    private final AllocationPlan allocationPlan;
     private final CraftingPlanDisplaySource display;
 
     private BatchCraftingPlan(GenericStack finalOutput, long bytes, boolean simulation, boolean multiplePaths,
@@ -62,7 +63,9 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
                               long intermediateFinalOutputAmount,
                               Object2LongMap<IPatternDetails> patternTimes,
                               List<ICraftingProvider> temporaryProviders, List<GenericStack> batchTargets,
-                              List<CraftingDispatchOrder.Batch> dispatchOrder, CraftingPlanDisplaySource display) {
+                              List<CraftingDispatchOrder.Batch> dispatchOrder,
+                              AllocationPlan allocationPlan,
+                              CraftingPlanDisplaySource display) {
         this.finalOutput = finalOutput;
         this.bytes = bytes;
         this.simulation = simulation;
@@ -75,6 +78,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
         this.temporaryProviders = temporaryProviders;
         this.batchTargets = batchTargets;
         this.dispatchOrder = dispatchOrder;
+        this.allocationPlan = allocationPlan == null ? AllocationPlan.EMPTY : allocationPlan;
         this.display = display;
     }
 
@@ -97,7 +101,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
             }
             tasks.put(pattern, count);
             // A real craft of the displayed output belongs to a dependency, never to the player's final delivery.
-            var outputs = pattern.getOutputs();
+            var outputs = CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs);
             for (int i = 0, size = outputs.size(); i < size; i++) {
                 var produced = outputs.get(i);
                 if (output.what().matches(produced)) {
@@ -110,6 +114,7 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
         var batch = new BatchCraftingPlan(output, plan.bytes(), plan.simulation(), plan.multiplePaths(),
             plan.usedItems(), plan.emittedItems(), plan.missingItems(), intermediate, tasks, List.of(provider), targets,
             replaceRoot(plan.dispatchOrder(), root, placeholder),
+            AllocationPlan.replacePattern(plan.allocationPlan(), root, placeholder),
             () -> plan.requestDisplayTree().thenApply(tree -> displayRoot(tree, root, placeholder)));
         CraftingCalculation.validateAmounts(batch);
         return batch;
@@ -179,10 +184,12 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
         boolean multiplePaths = false;
         var plans = List.copyOf(subPlans);
         var targets = new ObjectArrayList<GenericStack>(plans.size());
+        var allocationPlans = new ObjectArrayList<AllocationPlan>(plans.size());
         var providers = List.copyOf(temporaryProviders);
         for (int i = 0, size = plans.size(); i < size; i++) {
             var subPlan = plans.get(i);
             targets.add(subPlan.finalOutput());
+            allocationPlans.add(AllocationPlan.forPlan(subPlan));
             var missing = subPlan.missingItems();
             if (subPlan.simulation() && missing.isEmpty()) {
                 throw new IllegalArgumentException("Batch sub-plan is a preview without missing items for "
@@ -195,7 +202,8 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
             for (var entryIterator = Object2LongMaps.fastIterator(subPlan.patternTimes()); entryIterator.hasNext(); ) {
                 var entry = entryIterator.next();
                 var pattern = entry.getKey();
-                patternTimes.put(pattern, KeyAmounts.add(pattern.getPrimaryOutput().what(),
+                var primary = CraftingCalculation.readPatternDescriptor(pattern, pattern::getPrimaryOutput);
+                patternTimes.put(pattern, KeyAmounts.add(primary.what(),
                     patternTimes.getLong(pattern), entry.getLongValue()));
             }
             bytes = LongMath.saturatedAdd(bytes, subPlan.bytes());
@@ -207,13 +215,16 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
         // only needed while it is pushed, they are returned to the CPU afterwards, so the sub-plans stay their owners.
         for (int i = 0, size = providers.size(); i < size; i++) {
             CollectionLoops.forEach(providers.get(i).getAvailablePatterns(), pattern ->
-                patternTimes.put(pattern, KeyAmounts.add(pattern.getPrimaryOutput().what(), patternTimes.getLong(pattern), 1)));
+                patternTimes.put(pattern, KeyAmounts.add(
+                    CraftingCalculation.readPatternDescriptor(pattern, pattern::getPrimaryOutput).what(),
+                    patternTimes.getLong(pattern), 1)));
         }
         bytes = LongMath.saturatedAdd(bytes, 8);
 
         var combined = new BatchCraftingPlan(finalOutput, bytes, !missingItems.isEmpty(), multiplePaths, usedItems,
             emittedItems, missingItems, intermediateFinalOutputAmount, patternTimes, providers, List.copyOf(targets),
-            combinedOrder(plans, providers), () -> combinedTree(finalOutput, missingItems, plans));
+            combinedOrder(plans, providers), AllocationPlan.combine(allocationPlans),
+            () -> combinedTree(finalOutput, missingItems, plans));
         CraftingCalculation.validateAmounts(combined);
         return combined;
     }
@@ -228,6 +239,10 @@ public final class BatchCraftingPlan implements ICraftingPlan, TemporaryProvider
 
     public List<CraftingDispatchOrder.Batch> dispatchOrder() {
         return this.dispatchOrder;
+    }
+
+    public AllocationPlan allocationPlan() {
+        return this.allocationPlan;
     }
 
     private static List<CraftingDispatchOrder.Batch> combinedOrder(List<ICraftingPlan> plans,

@@ -1,5 +1,6 @@
 package ae2.crafting;
 
+import ae2.api.crafting.IAssemblerPattern;
 import ae2.api.crafting.IPatternDetails;
 import ae2.api.networking.crafting.ICraftingPlan;
 import ae2.crafting.inv.ICraftingInventory;
@@ -33,6 +34,9 @@ public final class CraftingDispatchOrder {
     private long repetitions;
     private int cursor;
     private CraftingSeedReservations seeds;
+    private Object2LongOpenHashMap<IPatternDetails> pending;
+    private CraftingSeedReservations.ExactClaims exactClaims;
+
     public CraftingDispatchOrder(List<Batch> batches) {
         this.batches.addAll(batches);
         this.indices.defaultReturnValue(-1);
@@ -123,6 +127,8 @@ public final class CraftingDispatchOrder {
         var order = forPlan(plan);
         boolean wasEmpty = this.batches.isEmpty();
         this.batches.addAll(order.isEmpty() ? unordered(plan.patternTimes().keySet(), plan.patternTimes()::getLong) : order);
+        this.pending = null;
+        this.exactClaims = null;
         if (wasEmpty) startBatch();
     }
 
@@ -154,20 +160,45 @@ public final class CraftingDispatchOrder {
         return index < 0 ? 0 : (int) Math.min(maximum, this.remaining[index]);
     }
 
+    private static boolean needsExactProtection(IPatternDetails pattern) {
+        if (pattern instanceof IAssemblerPattern) return true;
+        for (var input : CraftingCpuReplay.replayInputs(pattern)) {
+            if (input.possibleInputs().length > 1) return true;
+        }
+        return false;
+    }
+
     public ICraftingInventory protect(IPatternDetails pattern, ICraftingInventory inventory) {
         var batch = this.batches.peekFirst();
-        // The ordered certificate already accounts for every input. Rebuilding SCC reservations from only the
-        // undispatched tail can split the original cycle and forbid a step proven safe by the replay.
-        if (batch == null || batch.ordered) return inventory;
-        if (this.seeds == null) {
+        if (batch == null) return inventory;
+        // The cursor only identifies the next legal push. Exact consumers can be later in the
+        // certificate, including another repetition or batch, and must still own their inputs.
+        if (this.pending == null && needsExactProtection(pattern)) {
+            var counts = new Object2LongOpenHashMap<IPatternDetails>();
+            boolean first = true;
+            for (var queued : this.batches) {
+                for (int i = 0, size = queued.steps.size(); i < size; i++) {
+                    var step = queued.steps.get(i);
+                    long crafts = first
+                        ? Math.addExact(this.remaining[i], Math.multiplyExact(step.crafts, this.repetitions - 1))
+                        : Math.multiplyExact(step.crafts, queued.repetitions);
+                    if (crafts > 0) counts.put(step.pattern, Math.addExact(counts.getLong(step.pattern), crafts));
+                }
+                first = false;
+            }
+            this.exactClaims = CraftingSeedReservations.exactClaims(counts.keySet(), counts::getLong);
+            this.pending = counts;
+        }
+        // Rebuilding SCC reservations from an ordered tail can forbid a step proven safe by replay.
+        if (!batch.ordered && this.seeds == null) {
             var patterns = new ObjectArrayList<IPatternDetails>(batch.steps.size());
             for (int i = 0, size = batch.steps.size(); i < size; i++) patterns.add(batch.steps.get(i).pattern());
             this.seeds = new CraftingSeedReservations(patterns, p -> {
                 int index = index(p);
                 return index < 0 ? 0 : this.remaining[index];
-            });
+            }, false);
         }
-        return this.seeds.protect(pattern, inventory);
+        return CraftingSeedReservations.protect(pattern, inventory, this.seeds, this.exactClaims);
     }
 
     public void accepted(IPatternDetails pattern, int count) {
@@ -176,6 +207,7 @@ public final class CraftingDispatchOrder {
             throw new IllegalStateException("Push does not match dispatch certificate");
         }
         this.remaining[index] -= count;
+        if (this.pending != null) this.pending.addTo(pattern, -count);
         while (this.cursor < this.remaining.length && this.remaining[this.cursor] == 0) this.cursor++;
         if (this.cursor < this.remaining.length) return;
         if (--this.repetitions > 0) {

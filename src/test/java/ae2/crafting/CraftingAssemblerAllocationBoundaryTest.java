@@ -49,6 +49,57 @@ class CraftingAssemblerAllocationBoundaryTest extends CraftingRecipeTestSupport 
     }
 
     @Test
+    void replayRechecksAllExactSlotsBeforeSkippingAndWakesOnRestock() {
+        var f = new Fixture();
+        var a = item(Items.APPLE);
+        var b = item(Items.POTATO);
+        var slots = new Slot[]{exact(a), exact(a), exact(b)};
+        var rule = f.rule("replay_demand", item(Items.CARROT), false, slots, grid -> at(grid, 0, a));
+        var demand = CraftingCpuReplay.ExactDemand.capture(rule.pattern);
+        assertNotNull(demand);
+        for (int n : new int[]{0, 1, 2, 1, 2}) {
+            for (int m : new int[]{0, 1}) {
+                f.net.stock.set(a, n);
+                f.net.stock.set(b, m);
+                var stock = new NetworkCraftingSimulationState(f.net.stock);
+                boolean shortNow = demand.insufficient(rule.pattern, stock);
+                assertEquals(n < 2 || m < 1, shortNow);
+                var reference = new CraftingAssemblerSimulation(rule.pattern, CraftingTestNetwork.world());
+                assertEquals(reference.select(stock, false) == null, shortNow);
+            }
+        }
+        var other = f.rule("replay_substitute", item(Items.BREAD), true, slots, grid -> remaining(grid));
+        assertNull(CraftingCpuReplay.ExactDemand.capture(other.pattern));
+        assertFalse(demand.insufficient(other.pattern, new NetworkCraftingSimulationState(new KeyCounter())));
+    }
+
+    @Test
+    void exactAndEnumeratedCandidatesAgreeAcrossReplenishmentAndNbtChanges() {
+        var f = new Fixture();
+        var a = CraftingRemainderFixtures.charge(3);
+        var b = CraftingRemainderFixtures.charge(4);
+        var rule = f.rule("exact_repeated", item(Items.CARROT), false, new Slot[]{exact(a), exact(a)},
+            grid -> at(grid, 0, b));
+        var fast = new CraftingAssemblerSimulation(rule.pattern, CraftingTestNetwork.world());
+        var slow = new CraftingAssemblerSimulation(rule.pattern, CraftingTestNetwork.world());
+        f.stock(b, 10);
+        for (int n : new int[]{0, 1, 2, 5, 1, 2}) {
+            f.net.stock.set(a, n);
+            for (boolean allow : new boolean[]{false, true}) {
+                var direct = fast.select(new NetworkCraftingSimulationState(f.net.stock), allow);
+                var scan = slow.select(new NetworkCraftingSimulationState(f.net.stock) {}, allow);
+                assertEquals(allow || n >= 2, direct != null);
+                assertEquals(scan == null, direct == null);
+                if (scan != null) {
+                    assertEquals(scan.inputs(), direct.inputs());
+                    materials(direct.consumed(), a, 2);
+                    materials(direct.returned(), b, 1);
+                }
+            }
+        }
+    }
+
+    @Test
     void recipeEvaluationIsSharedWithinOneCalculationButNotWithLaterCalculationsOrExecution() {
         var f = new Fixture();
         var returning = new AtomicBoolean(true);

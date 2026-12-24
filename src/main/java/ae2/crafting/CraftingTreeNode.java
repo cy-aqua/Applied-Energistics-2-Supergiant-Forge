@@ -79,7 +79,7 @@ public class CraftingTreeNode {
                             CraftingTreeProcess par, int slot) {
         this.parent = par;
         this.parentSlot = slot;
-        this.parentInput = slot == -1 ? null : par.details.getInputs()[slot];
+        this.parentInput = slot == -1 ? null : par.inputs[slot];
         this.level = job.getLevel();
         this.job = job;
         this.what = findCraftedStack(cc, what);
@@ -105,6 +105,24 @@ public class CraftingTreeNode {
 
         if (patterns.isEmpty() && parentInput != null) {
             // No pattern for the exact encoded input. Try to find a pattern for a substitute ingredient. ;)
+            if (CraftingCalculation.isCalculationThread() && this.parent != null
+                && this.parent.details instanceof ae2.api.crafting.IAssemblerPattern
+                && (this.parent.details.getClass() != ae2.crafting.pattern.AECraftingPattern.class
+                    || ((ae2.crafting.pattern.AECraftingPattern) this.parent.details).canSubstitute())) {
+                var fuzzy = CraftingCalculation.runOnMainThread(() -> {
+                    long acceptableAmount = parentInput.possibleInputs()[0].amount();
+                    for (var possibleInput : parentInput.possibleInputs()) {
+                        if (possibleInput.amount() != acceptableAmount) continue;
+                        var candidate = cc.getFuzzyCraftable(possibleInput.what(),
+                            fuzzyCandidate -> this.parentInput.isValid(fuzzyCandidate, level));
+                        if (candidate != null) return candidate;
+                    }
+                    return null;
+                });
+                if (fuzzy != null) return fuzzy;
+                return wat;
+            }
+
             long acceptableAmount = parentInput.possibleInputs()[0].amount();
 
             for (var possibleInput : parentInput.possibleInputs()) {
@@ -145,7 +163,7 @@ public class CraftingTreeNode {
                         int emptySlot = CraftingTreeProcess.emptyInputSlot(details);
                         if (emptySlot >= 0) {
                             if (invalidInput == null) invalidInput = "inputSlot=" + emptySlot + ", options=[], definition="
-                                + details.getDefinition().toTag();
+                                + CraftingCalculation.readPatternDescriptor(details, details::getDefinition).toTag();
                             continue;
                         }
                         this.nodes.add(new CraftingTreeProcess(craftingService, job, details, this));
@@ -345,6 +363,16 @@ public class CraftingTreeNode {
             }
         }
 
+        if (totalRequestedItems > 0 && this.parentInput != null
+            && this.parentInput.possibleInputs().length > 1
+            && !(this.parent != null && this.parent.details instanceof ae2.api.crafting.IAssemblerPattern)) {
+            totalRequestedItems = requestSubstituteProducers(inv, totalRequestedItems);
+            if (totalRequestedItems <= 0) {
+                recordMemo(memoKey, recorder, snapshot, inv, requested);
+                return;
+            }
+        }
+
         if (totalRequestedItems > 0 && this.job.canUseMissingItems() && !this.nodes.isEmpty()) {
             requestMissingBranches(inv, totalRequestedItems);
             recordMemo(memoKey, recorder, snapshot, inv, requested);
@@ -368,6 +396,51 @@ public class CraftingTreeNode {
         }
 
         recordMemo(memoKey, recorder, snapshot, inv, requested);
+    }
+
+    private long requestSubstituteProducers(CraftingSimulationState inv, long totalRequestedItems)
+        throws InterruptedException {
+        var gridNode = this.job.simRequester.getGridNode();
+        if (gridNode == null || this.amount <= 0) {
+            return totalRequestedItems;
+        }
+        var craftingService = gridNode.grid().getCraftingService();
+        var possible = this.parentInput.possibleInputs();
+        for (int i = 0; i < possible.length && totalRequestedItems > 0; i++) {
+            var alt = possible[i];
+            if (alt.what().equals(this.what) || alt.amount() != this.amount) {
+                continue;
+            }
+            if (this.job.isRequesting(alt.what())) {
+                continue;
+            }
+            if (!craftingService.canEmitFor(alt.what()) && this.job.getCraftingFor(alt.what()).isEmpty()) {
+                continue;
+            }
+            long remainingUnits = divideCeil(totalRequestedItems, this.amount);
+            var altNode = new CraftingTreeNode(craftingService, this.job, alt.what(), this.amount, null, -1);
+            var probeInv = new ChildCraftingSimulationState(inv);
+            long craftableUnits = altNode.extractAvailableForCrafting(probeInv, remainingUnits);
+            long wantUnits = Math.min(remainingUnits, craftableUnits);
+            if (wantUnits <= 0) {
+                continue;
+            }
+            var child = new ChildCraftingSimulationState(inv);
+            long marker = this.job.getIntermediateFinalOutputMarker();
+            try {
+                this.job.pushMissingSuppression();
+                altNode.request(child, wantUnits, null);
+                // altNode.request consumes the crafted substitute for this slot directly.
+                child.applyDiff(inv);
+                totalRequestedItems = Math.max(0L,
+                    totalRequestedItems - KeyAmounts.multiply(alt.what(), wantUnits, this.amount));
+            } catch (CraftBranchFailure ignored) {
+                this.job.restoreIntermediateFinalOutputMarker(marker);
+            } finally {
+                this.job.popMissingSuppression();
+            }
+        }
+        return totalRequestedItems;
     }
 
     private CraftingCalculation.@Nullable MemoResult recordMemo(CraftingCalculation.@Nullable MemoKey memoKey,

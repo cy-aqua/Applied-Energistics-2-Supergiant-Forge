@@ -206,7 +206,7 @@ public final class CompiledCraftingGraph {
                 int n = patternNodes.getInt(pattern);
                 if (n < 0 || entry.getLongValue() <= 0 || entry.getLongValue() != planning[n * 2 + 1]) return false;
                 var node = nodes[n];
-                var outputs = pattern.getOutputs();
+                var outputs = ae2.crafting.CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs);
                 if (outputs.size() != 1) return false;
                 var output = outputs.getFirst();
                 if (output.amount() != node.getOutputPerCraft() || !output.what().equals(node.getWhat())) return false;

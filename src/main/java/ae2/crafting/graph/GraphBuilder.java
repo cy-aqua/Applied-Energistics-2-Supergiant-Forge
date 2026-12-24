@@ -62,7 +62,7 @@ public class GraphBuilder {
      */
     private static long candidateOutputAmount(AEKey what, IPatternDetails pattern) {
         long amount = 0;
-        for (var output : pattern.getOutputs()) {
+        for (var output : CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs)) {
             if (output.amount() > 0 && output.what().equals(what)) {
                 amount = KeyAmounts.add(what, amount, output.amount());
             }
@@ -71,7 +71,7 @@ public class GraphBuilder {
     }
 
     private static long getRequestedOutputAmount(AEKey what, IPatternDetails pattern) {
-        var outputs = pattern.getOutputs();
+        var outputs = CraftingCalculation.readPatternDescriptor(pattern, pattern::getOutputs);
         long requestedOutputAmount = 0;
         for (var output : outputs) {
             if (output.amount() <= 0) {
@@ -174,7 +174,7 @@ public class GraphBuilder {
             var pattern = patterns.get(index);
             long made = index == 0 ? node.getOutputPerCraft() : candidateOutputAmount(what, pattern);
             double cost = 0;
-            for (var input : pattern.getInputs()) {
+            for (var input : CraftingCalculation.patternInputs(pattern)) {
                 var possible = input.possibleInputs();
                 if (possible.length == 0 || input.getMultiplier() <= 0 || possible[0].amount() <= 0) continue;
                 var key = possible[0].what();
@@ -207,10 +207,15 @@ public class GraphBuilder {
 
     private boolean isNativePattern(IPatternDetails pattern) {
         if (PseudoPatternDetails.isPseudo(pattern)) return true;
-        if (pattern instanceof IAssemblerPattern assembler
-            && (assembler.canSubstitute() || assembler.canSubstituteFluids())) return false;
+        if (pattern instanceof IAssemblerPattern assembler) {
+            boolean hasFluidSub = CraftingCalculation.readPatternDescriptor(assembler, assembler::canSubstituteFluids)
+                && (pattern.getClass() != ae2.crafting.pattern.AECraftingPattern.class
+                    || ((ae2.crafting.pattern.AECraftingPattern) pattern).hasFluidSubstitutedInput());
+            if (CraftingCalculation.readPatternDescriptor(assembler, assembler::canSubstitute) || hasFluidSub)
+                return false;
+        }
         if (!calc.hasFixedAssemblerResult(pattern)) return false;
-        for (var input : pattern.getInputs()) {
+        for (var input : CraftingCalculation.patternInputs(pattern)) {
             var possible = input.possibleInputs();
             if (possible.length != 1 || possible[0].amount() <= 0 || input.getMultiplier() <= 0
                 || input.getRemainingKey(possible[0].what()) != null) {
@@ -297,14 +302,14 @@ public class GraphBuilder {
         var patterns = calc.getCraftingFor(what);
         for (int patternIndex = 0, patternCount = patterns.size(); patternIndex < patternCount; patternIndex++) {
             var pattern = patterns.get(patternIndex);
-            graph.recordPatternDefinition(pattern.getDefinition());
+            graph.recordPatternDefinition(CraftingCalculation.readPatternDescriptor(pattern, pattern::getDefinition));
         }
         var aggregated = new AEKey2LongMap.LinkdOpenHashMap();
         var candidates = new ObjectArrayList<MaterialClosure.Candidate>(patterns.size());
         for (int patternIndex = 0, patternCount = patterns.size(); patternIndex < patternCount; patternIndex++) {
             var pattern = patterns.get(patternIndex);
             var patternInputs = new AEKey2LongMap.LinkdOpenHashMap();
-            for (var input : pattern.getInputs()) {
+            for (var input : CraftingCalculation.patternInputs(pattern)) {
                 if (input.getMultiplier() <= 0) {
                     continue;
                 }
@@ -336,7 +341,7 @@ public class GraphBuilder {
         }
         for (int patternIndex = 0, patternCount = patterns.size(); patternIndex < patternCount; patternIndex++) {
             var pattern = patterns.get(patternIndex);
-            for (var input : pattern.getInputs()) {
+            for (var input : CraftingCalculation.patternInputs(pattern)) {
                 if (input.getMultiplier() <= 0) {
                     continue;
                 }
@@ -414,7 +419,7 @@ public class GraphBuilder {
             // A native node commits to one producer. Recursive alternatives may have to share the request
             // when each has a different finite fuel supply; choosing either one alone invents a shortage.
             var preferred = this.choices.getOrDefault(what, patterns.getFirst());
-            localUnit = CollectionLoops.anyMatch(preferred.getInputs(), input ->
+            localUnit = CollectionLoops.anyMatch(CraftingCalculation.patternInputs(preferred), input ->
                 CollectionLoops.anyMatch(input.possibleInputs(), stack -> stack.what().equals(what)));
             if (localUnit) localReason = "recursive-alternatives";
             else {
@@ -426,7 +431,7 @@ public class GraphBuilder {
         var primaryPattern = this.choices.getOrDefault(what, patterns.getFirst());
         for (int patternIndex = 0, patternCount = patterns.size(); patternIndex < patternCount; patternIndex++) {
             var pattern = patterns.get(patternIndex);
-            graph.recordPatternDefinition(pattern.getDefinition());
+            graph.recordPatternDefinition(CraftingCalculation.readPatternDescriptor(pattern, pattern::getDefinition));
         }
         var nodeKey = new CraftingGraph.NodeKey(what, primaryPattern);
 
@@ -445,7 +450,8 @@ public class GraphBuilder {
             ordered.addFirst(primaryPattern);
             orderedPatterns = ordered;
         }
-        var node = new CraftingGraphNode(what, primaryPattern, orderedPatterns, primaryPattern.getOutputs(), outputAmount,
+        var node = new CraftingGraphNode(what, primaryPattern, orderedPatterns,
+            CraftingCalculation.readPatternDescriptor(primaryPattern, primaryPattern::getOutputs), outputAmount,
             localUnit, false, localReason);
         graph.putNode(nodeKey, node);
         this.nodeCount++;
@@ -467,22 +473,35 @@ public class GraphBuilder {
             var pattern = patterns.get(patternIndex);
             boolean planned = localUnit || pattern == primaryPattern;
             var patternInputs = new AEKey2LongMap.LinkdOpenHashMap();
-            for (var inputEntry : pattern.getInputs()) {
+            boolean inputSubstitutable = PseudoPatternDetails.unwrap(pattern) instanceof IAssemblerPattern assembler
+                && CraftingCalculation.readPatternDescriptor(assembler, assembler::canSubstitute);
+            for (var inputEntry : CraftingCalculation.patternInputs(pattern)) {
                 var possibleInputs = inputEntry.possibleInputs();
                 if (possibleInputs.length == 0 || inputEntry.getMultiplier() <= 0) continue;
-                // Fuzzy variants are only consumed by ingredient substitution, an assembler-pattern feature, so gate
-                // on the pattern type instead of inferring it from the input list. Pseudo patterns wrap the real one.
-                boolean inputSubstitutable = PseudoPatternDetails.unwrap(pattern) instanceof IAssemblerPattern assembler
-                    && assembler.canSubstitute();
+                // Possible inputs of one slot are mutually exclusive alternatives (and crafting patterns repeat
+                // the encoded stack inside recipe matching stacks). Keep the slot max per key, then sum slots.
+                var slotInputs = possibleInputs.length > 1 ? new AEKey2LongMap.LinkdOpenHashMap() : null;
                 int possibleInputIndex = 0;
                 while (possibleInputIndex < possibleInputs.length) {
                     var possible = possibleInputs[possibleInputIndex++];
                     if (possible.amount() > 0 && (!possible.what().equals(what) || !localUnit)) {
                         long amount = KeyAmounts.multiply(possible.what(), possible.amount(), inputEntry.getMultiplier());
-                        KeyAmounts.add(possible.what(), patternInputs.addTo(possible.what(), amount), amount);
+                        if (slotInputs == null) {
+                            KeyAmounts.add(possible.what(), patternInputs.addTo(possible.what(), amount), amount);
+                        } else {
+                            slotInputs.put(possible.what(), Math.max(slotInputs.getLong(possible.what()), amount));
+                        }
                         if (inputSubstitutable) {
                             graph.addFuzzyKey(possible.what());
                         }
+                    }
+                }
+                if (slotInputs != null) {
+                    for (var slotIterator = Object2LongMaps.fastIterator(slotInputs); slotIterator.hasNext(); ) {
+                        var slotInput = slotIterator.next();
+                        KeyAmounts.add(slotInput.getKey(),
+                            patternInputs.addTo(slotInput.getKey(), slotInput.getLongValue()),
+                            slotInput.getLongValue());
                     }
                 }
             }
@@ -510,26 +529,26 @@ public class GraphBuilder {
         var extractionUnits = new AEKey2LongMap.OpenHashMap();
         var returnedOutputs = new AEKey2LongMap.CheckedOpenHashMap();
         if (fixedFlow) {
-            for (var input : primaryPattern.getInputs()) {
+            for (var input : CraftingCalculation.patternInputs(primaryPattern)) {
                 var first = input.possibleInputs()[0];
                 if (!graphInputs.containsKey(first.what())) continue;
                 primaryInputs.addTo(first.what(), KeyAmounts.multiply(first.what(), first.amount(), input.getMultiplier()));
                 long unit = extractionUnits.getLong(first.what());
                 extractionUnits.put(first.what(), unit == 0 ? first.amount() : LongMath.gcd(unit, first.amount()));
             }
-            CollectionLoops.forEach(primaryPattern.getOutputs(), output -> {
+            CollectionLoops.forEach(CraftingCalculation.readPatternDescriptor(primaryPattern, primaryPattern::getOutputs), output -> {
                 if (!output.what().equals(what) && graphInputs.containsKey(output.what()))
                     returnedOutputs.addTo(output.what(), output.amount());
             });
         }
+        boolean primarySubstitutable = PseudoPatternDetails.unwrap(primaryPattern) instanceof IAssemblerPattern assembler
+            && CraftingCalculation.readPatternDescriptor(assembler, assembler::canSubstitute);
         for (var graphInputIterator = Object2LongMaps.fastIterator(graphInputs); graphInputIterator.hasNext(); ) {
             var graphInput = graphInputIterator.next();
             var inputKey = graphInput.getKey();
             long inputAmount = graphInput.getLongValue();
 
-            boolean inputSubstitutable = PseudoPatternDetails.unwrap(primaryPattern) instanceof IAssemblerPattern assembler
-                && assembler.canSubstitute();
-            var childNode = buildNodeRecursive(inputKey, graph, false, inputSubstitutable);
+            var childNode = buildNodeRecursive(inputKey, graph, false, primarySubstitutable);
 
             var edge = new CraftingGraphEdge(inputKey, inputAmount, childNode,
                 PseudoPatternDetails.isPseudo(primaryPattern));
@@ -558,7 +577,7 @@ public class GraphBuilder {
     private void buildExactInputs(CraftingGraphNode node, CraftingGraph graph)
         throws InterruptedException {
         var pattern = node.getPattern();
-        var slots = pattern.getInputs();
+        var slots = CraftingCalculation.patternInputs(pattern);
         if (slots.length <= 1) {
             // Most ordinary producers have one slot. Avoid allocating any temporary hash tables for them.
             if (slots.length == 0) {

@@ -264,7 +264,7 @@ class CraftingFailureDiagnosticsTest extends CraftingRecipeTestSupport {
         int evaluated = callbacks.get();
         assertNull(simulation.select(inventory, false));
         assertEquals(failure.getDiagnosticReason(), simulation.selectionFailure(rule.output.what(), 1, "budget").getDiagnosticReason());
-        assertEquals(evaluated, callbacks.get());
+        assertEquals(evaluated * 2, callbacks.get(), "truncated failure must not be memoized");
     }
 
     @Test

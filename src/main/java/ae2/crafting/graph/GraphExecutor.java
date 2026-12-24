@@ -168,7 +168,7 @@ public class GraphExecutor {
             snapshot.recordNode(node);
             snapshot.recordLocalDisplay(node, entry.display());
             if (entry.pattern() == null) continue;
-            for (var output : entry.pattern().getOutputs()) {
+            for (var output : ae2.crafting.CraftingCalculation.readPatternDescriptor(entry.pattern(), entry.pattern()::getOutputs)) {
                 snapshot.recordOutput(node, output.what(),
                     KeyAmounts.multiply(output.what(), output.amount(), entry.craftTimes()));
             }

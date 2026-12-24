@@ -40,8 +40,11 @@ final class LoggingCraftingPerformanceListener implements CraftingPerformanceLis
 
     @Override
     public void finish(long nanos, CraftingCalculation calculation) {
-        this.events.add(text.summary(output, amount, nanos, calculation, stages));
-        AELog.craftingPerformance("%s", String.join(System.lineSeparator(), this.events));
-        this.events.clear();
+        try {
+            this.events.add(text.summary(output, amount, nanos, calculation, stages));
+            AELog.craftingPerformance("%s", String.join(System.lineSeparator(), this.events));
+        } finally {
+            this.events.clear();
+        }
     }
 }

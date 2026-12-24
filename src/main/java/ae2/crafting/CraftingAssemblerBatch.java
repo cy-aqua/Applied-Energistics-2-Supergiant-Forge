@@ -117,27 +117,47 @@ final class CraftingAssemblerBatch {
     }
 
     private ICraftingInventory view(ICraftingInventory inventory) {
-        return new ICraftingInventory() {
-            public void insert(AEKey key, long amount, Actionable mode) {
-                throw new UnsupportedOperationException();
-            }
+        if (CraftingAssemblerSimulation.isIndexedInventory(inventory)) {
+            return new IndexedBatchView(inventory);
+        }
+        return new BatchView(inventory);
+    }
 
-            public long extract(AEKey key, long amount, Actionable mode) {
-                if (mode != Actionable.SIMULATE) throw new UnsupportedOperationException();
-                return Math.clamp(LongMath.saturatedAdd(
-                    inventory.extract(key, Long.MAX_VALUE, Actionable.SIMULATE), delta.get(key)), 0, amount);
-            }
+    private class BatchView implements ICraftingInventory {
+        private final ICraftingInventory inventory;
 
-            public Iterable<AEKey> findFuzzyTemplates(AEKey key) {
-                var result = new ObjectLinkedOpenHashSet<AEKey>();
-                for (var variant : inventory.findFuzzyTemplates(key)) {
-                    if (extract(variant, Long.MAX_VALUE, Actionable.SIMULATE) > 0) result.add(variant);
-                }
-                output.forEachFuzzy(key, FuzzyMode.IGNORE_ALL, (variant, amount) -> {
-                    if (delta.get(variant) > 0) result.add(variant);
-                });
-                return result;
+        BatchView(ICraftingInventory inventory) {
+            this.inventory = inventory;
+        }
+
+        @Override
+        public void insert(AEKey key, long amount, Actionable mode) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long extract(AEKey key, long amount, Actionable mode) {
+            if (mode != Actionable.SIMULATE) throw new UnsupportedOperationException();
+            return Math.clamp(LongMath.saturatedAdd(
+                inventory.extract(key, Long.MAX_VALUE, Actionable.SIMULATE), delta.get(key)), 0, amount);
+        }
+
+        @Override
+        public Iterable<AEKey> findFuzzyTemplates(AEKey key) {
+            var result = new ObjectLinkedOpenHashSet<AEKey>();
+            for (var variant : inventory.findFuzzyTemplates(key)) {
+                if (extract(variant, Long.MAX_VALUE, Actionable.SIMULATE) > 0) result.add(variant);
             }
-        };
+            output.forEachFuzzy(key, FuzzyMode.IGNORE_ALL, (variant, amount) -> {
+                if (delta.get(variant) > 0) result.add(variant);
+            });
+            return result;
+        }
+    }
+
+    private final class IndexedBatchView extends BatchView implements CraftingAssemblerSimulation.IndexedInventory {
+        IndexedBatchView(ICraftingInventory inventory) {
+            super(inventory);
+        }
     }
 }
