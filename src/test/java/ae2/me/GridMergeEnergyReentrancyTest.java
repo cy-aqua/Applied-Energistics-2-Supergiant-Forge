@@ -1,6 +1,8 @@
 package ae2.me;
 
 import ae2.api.config.Actionable;
+import ae2.api.config.RedstoneMode;
+import ae2.api.config.Settings;
 import ae2.api.networking.GridFlags;
 import ae2.api.networking.GridHelper;
 import ae2.api.networking.GridServices;
@@ -22,30 +24,55 @@ import ae2.api.networking.ticking.ITickManager;
 import ae2.api.parts.IPartHost;
 import ae2.api.parts.IPartItem;
 import ae2.api.stacks.AEKey;
+import ae2.api.util.AEColor;
 import ae2.core.AEConfig;
+import ae2.core.definitions.AEBlocks;
+import ae2.core.definitions.AEParts;
+import ae2.me.helpers.GridServiceContainer;
 import ae2.me.service.CraftingService;
 import ae2.me.service.EnergyService;
 import ae2.me.service.PathingService;
 import ae2.me.service.StorageService;
 import ae2.me.service.TickManagerService;
+import ae2.parts.automation.StorageLevelEmitterPart;
 import ae2.parts.misc.ToggleBusPart;
+import ae2.tile.networking.TileCableBus;
+import ae2.tile.networking.TileEnergyCell;
 import ae2.util.HeightTestWorld;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
-import net.minecraft.init.Bootstrap;
+import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.init.Blocks;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.EnumSkyBlock;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldProviderSurface;
 import net.minecraft.world.WorldServer;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.IChunkProvider;
+import net.minecraftforge.fml.common.Loader;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -57,13 +84,32 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GridMergeEnergyReentrancyTest {
+    private static AutoCloseable bootstrapHandle;
+    private static Object previousNamedMods;
+
     private final List<GridNode> nodes = new ArrayList<>();
+    private final List<Runnable> teardownCallbacks = new ArrayList<>();
     private List<Object> savedRegistry;
 
     @BeforeAll
-    static void bootstrap() {
-        Bootstrap.register();
-        AEConfig.init();
+    static void bootstrap() throws Exception {
+        var mods = Loader.class.getDeclaredField("namedMods");
+        mods.setAccessible(true);
+        previousNamedMods = mods.get(Loader.instance());
+        if (previousNamedMods == null) {
+            mods.set(Loader.instance(), Collections.emptyMap());
+        }
+        bootstrapHandle = HeightTestWorld.bootstrap();
+    }
+
+    @AfterAll
+    static void teardownBootstrap() throws Exception {
+        var mods = Loader.class.getDeclaredField("namedMods");
+        mods.setAccessible(true);
+        mods.set(Loader.instance(), previousNamedMods);
+        if (bootstrapHandle != null) {
+            bootstrapHandle.close();
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -76,6 +122,10 @@ class GridMergeEnergyReentrancyTest {
 
     @AfterEach
     void restoreState() throws Exception {
+        for (int i = teardownCallbacks.size() - 1; i >= 0; i--) {
+            teardownCallbacks.get(i).run();
+        }
+        teardownCallbacks.clear();
         for (int i = nodes.size() - 1; i >= 0; i--) {
             nodes.get(i).destroy();
         }
@@ -589,6 +639,304 @@ class GridMergeEnergyReentrancyTest {
         assertEquals(3, outerSeen.size());
     }
 
+    /**
+     * End-to-end integration test covering the exact real call chain from crash-2026-12-24_16.20.14-server.txt:
+     * TileEnergyCell.onReady -> InWorldGridNode.findInWorldConnections -> GridConnection.mergeGrids -> Grid.add
+     * -> StorageService/CraftingService.addNode -> StorageLevelEmitterPart.updateWatcher -> updateReportingValue
+     * -> AbstractLevelEmitterPart.updateState -> Platform.notifyBlocksOfNeighbors -> World.notifyNeighborsOfStateChange
+     * -> CableBusBlock.neighborChanged -> TileCableBus.onNeighborChanged -> CableBusContainer.onNeighborChanged
+     * -> ToggleBusPart.onNeighborChanged -> ToggleBusPart.updateInternalState -> GridHelper.createConnection
+     * -> GridConnection.mergeGrids -> Grid.remove -> EnergyService.removeNode -> GridEnergyStorage.removeNode.
+     *
+     * Tested both in normal InitGridServices registration order and with CraftingService ordered ahead of
+     * EnergyService on the target grid (matching the hash-order trigger in the crash report).
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void realTileEnergyCellOnReadyWithStorageLevelEmitterAndToggleBusReentersMergeCleanly(
+        boolean craftingBeforeEnergyOnCellGrid) throws Exception {
+        GridServices.register(ITickManager.class, TickManagerService.class);
+        GridServices.register(IPathingService.class, PathingService.class);
+        GridServices.register(IEnergyService.class, EnergyService.class);
+        GridServices.register(IStorageService.class, StorageService.class);
+        GridServices.register(ICraftingService.class, CraftingService.class);
+
+        double perNode = AEConfig.instance().getGridEnergyStoragePerNode();
+        var world = newInMemoryGridWorld();
+
+        // 1) Larger powered outer network on the EAST side of the toggle bus (12 cables + toggleBus.outerNode = 13 nodes)
+        TileCableBus outerCable = null;
+        for (int x = 54; x <= 65; x++) {
+            outerCable = placeCableBus(world, new BlockPos(x, 68, 44));
+        }
+
+        // 2) Toggle bus at (53,68,44): center cable + ToggleBusPart on EAST connecting to (54,68,44)
+        var togglePos = new BlockPos(53, 68, 44);
+        var toggleTile = placeCableBusWithPart(world, togglePos, AEParts.TOGGLE_BUS.item(), EnumFacing.EAST);
+        var toggleBus = (ToggleBusPart) toggleTile.getPart(EnumFacing.EAST);
+        assertNotNull(toggleBus);
+
+        // 3) Bridge cables on Z=43 connecting emitter cable (52,68,44) to toggle bus center cable (53,68,44)
+        placeCableBus(world, new BlockPos(52, 68, 43));
+        placeCableBus(world, new BlockPos(53, 68, 43));
+
+        // 4) Real StorageLevelEmitterPart at (52,68,44) facing EAST directly into togglePos (53,68,44)
+        var emitterPos = new BlockPos(52, 68, 44);
+        var emitterTile = placeCableBusWithPart(world, emitterPos, AEParts.LEVEL_EMITTER.item(), EnumFacing.EAST);
+        var emitter = (StorageLevelEmitterPart) emitterTile.getPart(EnumFacing.EAST);
+        assertNotNull(emitter);
+        emitter.getConfigManager().putSetting(Settings.REDSTONE_EMITTER, RedstoneMode.LOW_SIGNAL);
+        emitter.setReportingValue(10);
+
+        // 5) Powered cell-side network on the WEST side of TileEnergyCell (8 cables at x=43..50)
+        TileCableBus cellSideCable = null;
+        for (int x = 43; x <= 50; x++) {
+            cellSideCable = placeCableBus(world, new BlockPos(x, 68, 44));
+        }
+
+        var outerGrid = (Grid) outerCable.getGridNode(null).grid();
+        var emitterGrid = (Grid) emitter.getMainNode().getGrid();
+        var cellSideGrid = (Grid) cellSideCable.getGridNode(null).grid();
+        assertNotNull(outerGrid);
+        assertNotNull(emitterGrid);
+        assertNotNull(cellSideGrid);
+        assertEquals(13, outerGrid.size());
+        assertEquals(6, emitterGrid.size());
+        assertEquals(8, cellSideGrid.size());
+
+        // Power both outerGrid (size 13) and cellSideGrid (size 8), leaving emitterGrid unpowered
+        assertEquals(0, outerGrid.getEnergyService().injectPower(120, Actionable.MODULATE));
+        ((EnergyService) outerGrid.getEnergyService()).onServerEndTick();
+        assertTrue(outerGrid.getEnergyService().isNetworkPowered());
+
+        assertEquals(0, cellSideGrid.getEnergyService().injectPower(80, Actionable.MODULATE));
+        ((EnergyService) cellSideGrid.getEnergyService()).onServerEndTick();
+        assertTrue(cellSideGrid.getEnergyService().isNetworkPowered());
+
+        assertFalse(emitterGrid.getEnergyService().isNetworkPowered());
+        assertEquals(0, emitter.isProvidingWeakPower());
+        var toggleMain = (GridNode) toggleBus.getMainNode().getNode();
+        var toggleOuter = (GridNode) toggleBus.getExternalFacingNode();
+        assertNotNull(toggleMain);
+        assertNotNull(toggleOuter);
+        assertFalse(toggleMain.hasConnection(toggleOuter));
+
+        if (craftingBeforeEnergyOnCellGrid) {
+            // Reorder cellSideGrid's orderedServices so CraftingService runs before EnergyService,
+            // exercising the exact crash-2026-12-24_16.20.14 stack order.
+            reorderGridServiceFirst(cellSideGrid, ICraftingService.class);
+        }
+
+        // 6) Place real TileEnergyCell at (51,68,44) between cellSideGrid (WEST) and emitterGrid (EAST), then ready it!
+        var cellPos = new BlockPos(51, 68, 44);
+        var energyCell = new TileEnergyCell();
+        energyCell.setWorld(world);
+        energyCell.setPos(cellPos);
+        world.place(cellPos, AEBlocks.ENERGY_CELL.block().getDefaultState(), energyCell);
+        teardownCallbacks.add(energyCell::onChunkUnloaded);
+
+        world.clearCapturedStacks();
+        world.captureRedstoneStacks = true;
+        energyCell.onReady();
+        world.captureRedstoneStacks = false;
+
+        // Verify the real crash-2026-12-24_16.20.14 production call chain actually ran!
+        String expectedServiceMethod = craftingBeforeEnergyOnCellGrid
+            ? "ae2.me.service.CraftingService.addNode"
+            : "ae2.me.service.StorageService.addNode";
+        assertTrue(world.hasStackContaining(
+            "ae2.tile.networking.TileEnergyCell.onReady",
+            "ae2.me.InWorldGridNode.findInWorldConnections",
+            "ae2.me.GridConnection.mergeGrids",
+            expectedServiceMethod,
+            "ae2.parts.automation.StorageLevelEmitterPart.updateReportingValue",
+            "ae2.parts.automation.AbstractLevelEmitterPart.updateState",
+            "ae2.util.Platform.notifyBlocksOfNeighbors",
+            "ae2.block.networking.CableBusBlock.neighborChanged",
+            "ae2.parts.misc.ToggleBusPart.onNeighborChanged"),
+            "Expected real TileEnergyCell.onReady -> LevelEmitter -> ToggleBus neighbor chain; captured: "
+                + world.formatCapturedStacks());
+
+        // Verify emitter output, toggle bus closure, single surviving grid, and exact energy capacity accounting
+        assertEquals(15, emitter.isProvidingWeakPower());
+        assertTrue(toggleMain.hasConnection(toggleOuter), "ToggleBusPart must close when adjacent level emitter turns on");
+        assertTrue(toggleOuter.hasConnection(toggleMain));
+
+        var surviving = (Grid) energyCell.getMainNode().getGrid();
+        assertSame(outerGrid, surviving);
+        assertSame(surviving, emitter.getMainNode().getGrid());
+        assertSame(surviving, toggleMain.getMyGrid());
+        assertSame(surviving, toggleOuter.getMyGrid());
+        assertSame(surviving, cellSideCable.getGridNode(null).grid());
+        assertTrue(cellSideGrid.isEmpty());
+        assertTrue(emitterGrid.isEmpty());
+        assertEquals(28, surviving.size());
+        assertEquals(28 * perNode + energyCell.getAEMaxPower(), surviving.getEnergyService().getMaxStoredPower(), 1e-6);
+    }
+
+    /**
+     * End-to-end integration test covering the exact real call chain from crash-2026-12-24_18.07.53-server.txt:
+     * EnergyService.onServerEndTick -> EnergyService.publicPowerState -> Grid.notifyAllNodes(POWER)
+     * -> AEBasePart$NodeListener.onStateChanged -> AbstractLevelEmitterPart.onMainNodeStateChanged
+     * -> AbstractLevelEmitterPart.updateState -> Platform.notifyBlocksOfNeighbors -> World.notifyNeighborsOfStateChange
+     * -> CableBusBlock.neighborChanged -> TileCableBus.onNeighborChanged -> CableBusContainer.onNeighborChanged
+     * -> ToggleBusPart.onNeighborChanged -> ToggleBusPart.updateInternalState -> GridHelper.createConnection
+     * -> GridConnection.mergeGrids -> Grid.remove -> EnergyService.removeNode -> GridEnergyStorage.removeNode.
+     */
+    @Test
+    void realPublicPowerStateNotifyAllNodesWithStorageLevelEmitterAndToggleBusMergesCleanly() throws Exception {
+        GridServices.register(ITickManager.class, TickManagerService.class);
+        GridServices.register(IPathingService.class, PathingService.class);
+        GridServices.register(IEnergyService.class, EnergyService.class);
+        GridServices.register(IStorageService.class, StorageService.class);
+        GridServices.register(ICraftingService.class, CraftingService.class);
+
+        double perNode = AEConfig.instance().getGridEnergyStoragePerNode();
+        var world = newInMemoryGridWorld();
+
+        // 1) Larger powered outer network on the EAST side of the toggle bus (8 cables + toggleBus.outerNode = 9 nodes)
+        TileCableBus outerCable = null;
+        for (int x = 54; x <= 61; x++) {
+            outerCable = placeCableBus(world, new BlockPos(x, 71, 44));
+        }
+
+        // 2) Toggle bus at (53,71,44): center cable + ToggleBusPart on EAST connecting to (54,71,44)
+        var togglePos = new BlockPos(53, 71, 44);
+        var toggleTile = placeCableBusWithPart(world, togglePos, AEParts.TOGGLE_BUS.item(), EnumFacing.EAST);
+        var toggleBus = (ToggleBusPart) toggleTile.getPart(EnumFacing.EAST);
+        assertNotNull(toggleBus);
+
+        // 3) Bridge cables on Z=43 connecting emitter cable (52,71,44) to toggle bus center cable (53,71,44)
+        placeCableBus(world, new BlockPos(52, 71, 43));
+        placeCableBus(world, new BlockPos(53, 71, 43));
+
+        // 4) Real StorageLevelEmitterPart at (52,71,44) facing EAST directly into togglePos (53,71,44)
+        var emitterPos = new BlockPos(52, 71, 44);
+        var emitterTile = placeCableBusWithPart(world, emitterPos, AEParts.LEVEL_EMITTER.item(), EnumFacing.EAST);
+        var emitter = (StorageLevelEmitterPart) emitterTile.getPart(EnumFacing.EAST);
+        assertNotNull(emitter);
+        emitter.getConfigManager().putSetting(Settings.REDSTONE_EMITTER, RedstoneMode.LOW_SIGNAL);
+        emitter.setReportingValue(10);
+
+        var outerGrid = (Grid) outerCable.getGridNode(null).grid();
+        var tickingGrid = (Grid) emitter.getMainNode().getGrid();
+        assertNotNull(outerGrid);
+        assertNotNull(tickingGrid);
+        assertEquals(9, outerGrid.size());
+        assertEquals(6, tickingGrid.size());
+
+        // Power outerGrid first so it has equal priority (1) and larger size (9 > 6)
+        assertEquals(0, outerGrid.getEnergyService().injectPower(80, Actionable.MODULATE));
+        ((EnergyService) outerGrid.getEnergyService()).onServerEndTick();
+        assertTrue(outerGrid.getEnergyService().isNetworkPowered());
+
+        // Mark tickingGrid booted (as on a live server) and give it enough energy so onServerEndTick publishes POWER=true
+        markGridBooted(tickingGrid);
+        assertEquals(0, tickingGrid.getEnergyService().injectPower(60, Actionable.MODULATE));
+        assertFalse(tickingGrid.getEnergyService().isNetworkPowered());
+        assertEquals(0, emitter.isProvidingWeakPower());
+
+        var toggleMain = (GridNode) toggleBus.getMainNode().getNode();
+        var toggleOuter = (GridNode) toggleBus.getExternalFacingNode();
+        assertNotNull(toggleMain);
+        assertNotNull(toggleOuter);
+        assertFalse(toggleMain.hasConnection(toggleOuter));
+
+        world.clearCapturedStacks();
+        world.captureRedstoneStacks = true;
+        ((EnergyService) tickingGrid.getEnergyService()).onServerEndTick();
+        world.captureRedstoneStacks = false;
+
+        // Verify the real crash-2026-12-24_18.07.53 production call chain actually ran!
+        assertTrue(world.hasStackContaining(
+            "ae2.me.service.EnergyService.onServerEndTick",
+            "ae2.me.service.EnergyService.publicPowerState",
+            "ae2.me.Grid.notifyAllNodes",
+            "ae2.parts.automation.AbstractLevelEmitterPart.onMainNodeStateChanged",
+            "ae2.parts.automation.AbstractLevelEmitterPart.updateState",
+            "ae2.util.Platform.notifyBlocksOfNeighbors",
+            "ae2.block.networking.CableBusBlock.neighborChanged",
+            "ae2.tile.networking.TileCableBus.onNeighborChanged",
+            "ae2.parts.CableBusContainer.onNeighborChanged",
+            "ae2.parts.misc.ToggleBusPart.onNeighborChanged"),
+            "Expected real publicPowerState -> notifyAllNodes -> LevelEmitter -> ToggleBus chain; captured: "
+                + world.formatCapturedStacks());
+
+        assertEquals(15, emitter.isProvidingWeakPower());
+        assertTrue(toggleMain.hasConnection(toggleOuter));
+        assertTrue(toggleOuter.hasConnection(toggleMain));
+        assertTrue(tickingGrid.isEmpty());
+
+        var surviving = (Grid) emitter.getMainNode().getGrid();
+        assertSame(outerGrid, surviving);
+        assertSame(surviving, toggleMain.getMyGrid());
+        assertSame(surviving, toggleOuter.getMyGrid());
+        assertEquals(15, surviving.size());
+        assertEquals(15 * perNode, surviving.getEnergyService().getMaxStoredPower(), 1e-6);
+    }
+
+    private TileCableBus placeCableBus(InMemoryGridWorld world, BlockPos pos) {
+        return placeCableBusWithPart(world, pos, null, null);
+    }
+
+    private <T extends ae2.api.parts.IPart> TileCableBus placeCableBusWithPart(
+        InMemoryGridWorld world, BlockPos pos, @Nullable IPartItem<T> sidePartItem, @Nullable EnumFacing side) {
+        var tile = new TileCableBus();
+        tile.setWorld(world);
+        tile.setPos(pos);
+        world.place(pos, AEBlocks.CABLE_BUS.block().getDefaultState(), tile);
+        assertNotNull(tile.addPart(AEParts.COVERED_CABLE.item(AEColor.TRANSPARENT), null, null));
+        if (sidePartItem != null && side != null) {
+            assertNotNull(tile.addPart(sidePartItem, side, null));
+        }
+        tile.onReady();
+        teardownCallbacks.add(() -> tile.getCableBus().removeFromWorld());
+        return tile;
+    }
+
+    private static void markGridBooted(Grid grid) throws Exception {
+        var pathing = grid.getPathingService();
+        Field bootingField = PathingService.class.getDeclaredField("booting");
+        bootingField.setAccessible(true);
+        bootingField.setBoolean(pathing, false);
+    }
+
+    private static void reorderGridServiceFirst(Grid grid, Class<? extends IGridService> firstService) throws Exception {
+        Field servicesField = Grid.class.getDeclaredField("services");
+        servicesField.setAccessible(true);
+        var container = (GridServiceContainer) servicesField.get(grid);
+        var target = container.services().get(firstService);
+        assertNotNull(target);
+        var ordered = container.orderedServices();
+        int index = -1;
+        for (int i = 0; i < ordered.length; i++) {
+            if (ordered[i] == target) {
+                index = i;
+                break;
+            }
+        }
+        assertTrue(index >= 0);
+        for (int i = index; i > 0; i--) {
+            ordered[i] = ordered[i - 1];
+        }
+        ordered[0] = target;
+    }
+
+    private static InMemoryGridWorld newInMemoryGridWorld() throws Exception {
+        var world = HeightTestWorld.allocate(InMemoryGridWorld.class);
+        Field randField = World.class.getDeclaredField("rand");
+        randField.setAccessible(true);
+        randField.set(world, new Random(0L));
+        Field providerField = World.class.getDeclaredField("provider");
+        providerField.setAccessible(true);
+        providerField.set(world, new WorldProviderSurface());
+        world.states = new HashMap<>();
+        world.tiles = new HashMap<>();
+        world.capturedStacks = new ArrayList<>();
+        world.stubChunk = HeightTestWorld.allocate(StubChunk.class);
+        return world;
+    }
+
     private GridNode readyNode() {
         var node = new GridNode(null, new Object(), (owner, n) -> {
         }, EnumSet.noneOf(GridFlags.class));
@@ -617,6 +965,141 @@ class GridMergeEnergyReentrancyTest {
         Field nodeField = ManagedGridNode.class.getDeclaredField("node");
         nodeField.setAccessible(true);
         nodeField.set(managed, node);
+    }
+
+    private static final class StubChunk extends Chunk {
+        private StubChunk() {
+            super(null, 0, 0);
+        }
+
+        @Override
+        public void markDirty() {
+        }
+    }
+
+    private static final class InMemoryGridWorld extends WorldServer {
+        Map<BlockPos, IBlockState> states;
+        Map<BlockPos, TileEntity> tiles;
+        List<StackTraceElement[]> capturedStacks;
+        StubChunk stubChunk;
+        boolean captureRedstoneStacks;
+
+        private InMemoryGridWorld() {
+            super(null, null, null, 0, null);
+        }
+
+        void place(BlockPos pos, IBlockState state, TileEntity tile) {
+            this.states.put(pos.toImmutable(), state);
+            if (tile != null) {
+                this.tiles.put(pos.toImmutable(), tile);
+            }
+        }
+
+        void clearCapturedStacks() {
+            this.capturedStacks.clear();
+        }
+
+        boolean hasStackContaining(String... requiredFrames) {
+            for (int i = 0; i < this.capturedStacks.size(); i++) {
+                var stack = this.capturedStacks.get(i);
+                boolean allFound = true;
+                for (int j = 0; j < requiredFrames.length; j++) {
+                    String required = requiredFrames[j];
+                    boolean found = false;
+                    for (int k = 0; k < stack.length; k++) {
+                        String full = stack[k].getClassName() + "." + stack[k].getMethodName();
+                        if (full.equals(required)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        allFound = false;
+                        break;
+                    }
+                }
+                if (allFound) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        String formatCapturedStacks() {
+            var sb = new StringBuilder();
+            for (int i = 0; i < this.capturedStacks.size(); i++) {
+                sb.append("\n--- Stack #").append(i).append(" ---\n");
+                var stack = this.capturedStacks.get(i);
+                for (int k = 0; k < stack.length && k < 35; k++) {
+                    sb.append("  ").append(stack[k].getClassName()).append('.').append(stack[k].getMethodName()).append('\n');
+                }
+            }
+            return sb.toString();
+        }
+
+        @Override
+        protected @NotNull IChunkProvider createChunkProvider() {
+            return null;
+        }
+
+        @Override
+        protected boolean isChunkLoaded(int x, int z, boolean allowEmpty) {
+            return true;
+        }
+
+        @Override
+        public boolean isBlockLoaded(@NotNull BlockPos pos) {
+            return true;
+        }
+
+        @Override
+        public @NotNull Chunk getChunk(int chunkX, int chunkZ) {
+            return this.stubChunk;
+        }
+
+        @Override
+        public @NotNull IBlockState getBlockState(@NotNull BlockPos pos) {
+            return this.states.getOrDefault(pos, Blocks.AIR.getDefaultState());
+        }
+
+        @Override
+        public @Nullable TileEntity getTileEntity(@NotNull BlockPos pos) {
+            return this.tiles.get(pos);
+        }
+
+        @Override
+        public int getRedstonePowerFromNeighbors(@NotNull BlockPos pos) {
+            if (this.captureRedstoneStacks) {
+                this.capturedStacks.add(Thread.currentThread().getStackTrace());
+            }
+            return super.getRedstonePowerFromNeighbors(pos);
+        }
+
+        @Override
+        public boolean checkLightFor(@NotNull EnumSkyBlock lightType, @NotNull BlockPos pos) {
+            return false;
+        }
+
+        @Override
+        public void notifyBlockUpdate(@NotNull BlockPos pos, @NotNull IBlockState oldState,
+                                      @NotNull IBlockState newState, int flags) {
+        }
+
+        @Override
+        public void markBlockRangeForRenderUpdate(@NotNull BlockPos rangeMin, @NotNull BlockPos rangeMax) {
+        }
+
+        @Override
+        public void markChunkDirty(@NotNull BlockPos pos, @NotNull TileEntity unusedTileEntity) {
+        }
+
+        @Override
+        public void updateComparatorOutputLevel(@NotNull BlockPos pos, @NotNull Block blockIn) {
+        }
+
+        @Override
+        public void scheduleUpdate(@NotNull BlockPos pos, @NotNull Block blockIn, int delay) {
+        }
     }
 
     interface EarlyCallbackHook extends IGridNodeService {
